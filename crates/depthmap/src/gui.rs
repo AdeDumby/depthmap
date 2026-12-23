@@ -320,6 +320,7 @@ pub struct UiState {
     pub node_filter: String,
     pub tag_input: String,
     pub stamp_name: String,
+    zone_labels: Vec<(egui::Pos2, String)>,
     pub tags_collapsed: bool,
     pub export_presets: Vec<crate::export::Preset>,
     pub preset_name: String,
@@ -396,6 +397,7 @@ impl UiState {
             node_filter: String::new(),
             tag_input: String::new(),
             stamp_name: String::new(),
+            zone_labels: Vec::new(),
             tags_collapsed: false,
             export_presets: Vec::new(),
             preset_name: String::new(),
@@ -799,6 +801,7 @@ pub fn draw(ui: &mut egui::Ui, ed: &mut Editor, st: &mut UiState) {
         highlight_layer(ctx, ed, st);
         selection_layer(ctx, ed, st.map_area);
         measure_layer(ctx, ed, st.map_area);
+        zone_names_layer(ctx, st);
     }
     if !st.view_mode.is_3d() {
         nodes_layer(ctx, ed, st);
@@ -2171,8 +2174,9 @@ fn highlight_layer(ctx: &egui::Context, ed: &Editor, st: &mut UiState) {
 /// Draws every visible region: tinted fill, outline and name. Regions of
 /// any depth show at the camera's depth, so a boundary drawn on one layer
 /// appears on all of them.
-fn zones_layer(ctx: &egui::Context, ed: &Editor, st: &UiState) {
+fn zones_layer(ctx: &egui::Context, ed: &Editor, st: &mut UiState) {
     let area = st.map_area;
+    st.zone_labels.clear();
     if !st.show_zones || ed.world.zones().is_empty() {
         return;
     }
@@ -2189,13 +2193,26 @@ fn zones_layer(ctx: &egui::Context, ed: &Editor, st: &UiState) {
         let alpha = if Some(i) == active && ed.tool == ToolMode::Zone { 120 } else { 84 };
         if let Some(at) = draw_selection(&painter, ed, z.area(), ppp, c, alpha) {
             if area.contains(at) {
-                let font = egui::FontId::proportional(15.0);
-                for d in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
-                    painter.text(at + egui::vec2(d.0, d.1), egui::Align2::CENTER_CENTER, &z.name, font.clone(), Color32::from_black_alpha(220));
-                }
-                painter.text(at, egui::Align2::CENTER_CENTER, &z.name, font, Color32::WHITE);
+                st.zone_labels.push((at, z.name.clone()));
             }
         }
+    }
+}
+
+/// The region names, drawn after (so over) every region fill, route and node.
+fn zone_names_layer(ctx: &egui::Context, st: &UiState) {
+    if st.zone_labels.is_empty() {
+        return;
+    }
+    let painter = ctx
+        .layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("zone_names")))
+        .with_clip_rect(st.map_area);
+    let font = egui::FontId::proportional(15.0);
+    for (at, name) in &st.zone_labels {
+        for d in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
+            painter.text(*at + egui::vec2(d.0, d.1), egui::Align2::CENTER_CENTER, name, font.clone(), Color32::from_black_alpha(220));
+        }
+        painter.text(*at, egui::Align2::CENTER_CENTER, name, font.clone(), Color32::WHITE);
     }
 }
 
@@ -3251,6 +3268,7 @@ pub fn draw_map_overlays(ctx: &egui::Context, ed: &mut Editor, st: &mut UiState)
     zones_layer(ctx, ed, st);
     routes_layer(ctx, ed, st);
     nodes_layer(ctx, ed, st);
+    zone_names_layer(ctx, st);
 }
 
 fn export_window(ctx: &egui::Context, ed: &mut Editor, st: &mut UiState) {
