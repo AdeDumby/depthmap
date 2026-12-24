@@ -1856,6 +1856,12 @@ fn export_dialog_asks_for_a_preview_and_has_icon_and_text_sliders() {
     assert!(h.st.layout.export_icon_slider.is_some() && h.st.layout.export_text_slider.is_some());
     let o = h.st.export_dialog.unwrap();
     assert_eq!((o.icon_pct, o.text_pct), (100, 170));
+    // Picture in the middle, settings on the right.
+    let pic = h.st.layout.export_preview.unwrap();
+    let go = h.st.layout.export_button.unwrap();
+    assert!(pic.width() > 500.0 && pic.height() > 400.0, "big picture: {pic:?}");
+    assert!(go.min.x > pic.max.x, "settings are to the right of the picture");
+    assert!(h.st.layout.sv_square.is_none() || h.st.layout.sv_square.unwrap().min.x > 0.0);
     let first = h.st.export_preview_wanted.take().expect("the dialog wants a preview");
 
     // Once delivered (here: an error, as there is no GPU in this test) it is not asked for again...

@@ -264,6 +264,8 @@ pub struct UiState {
     /// Set by the dialog when the preview is out of date; the app renders it.
     pub export_preview_wanted: Option<String>,
     export_preview_done: Option<String>,
+    /// Size, in pixels, the app renders the preview at (set from the free area).
+    pub export_preview_max: u32,
     pub layout: UiLayout,
     pub show_grid: bool,
     /// Darken every other cell so single cells are easier to see.
@@ -432,6 +434,7 @@ impl UiState {
             export_preview_error: None,
             export_preview_wanted: None,
             export_preview_done: None,
+            export_preview_max: 480,
             icon_scale: 1.0,
             tags_collapsed: false,
             export_presets: Vec::new(),
@@ -832,10 +835,14 @@ pub fn draw(ui: &mut egui::Ui, ed: &mut Editor, st: &mut UiState) {
     }
     // The welcome page takes the whole area; the sidebars come back with the map.
     let welcome = st.startup && st.new_map.is_none();
-    if st.show_tools && !welcome {
+    // The export page also takes over: the picture in the middle, its settings on the right.
+    let exporting = st.export_dialog.is_some() && !welcome;
+    if st.show_tools && !welcome && !exporting {
         tools_panel(ui, ed, st);
     }
-    if !welcome {
+    if exporting {
+        export_panel(ui, ed, st);
+    } else if !welcome {
         side_panel(ui, ed, st);
     }
     st.map_area = ui.available_rect_before_wrap();
@@ -852,7 +859,7 @@ pub fn draw(ui: &mut egui::Ui, ed: &mut Editor, st: &mut UiState) {
     }
     // Dialogs that ask for something block the Enter shortcut of the welcome screen.
     let modal = st.new_map.is_some() || st.confirm.is_some();
-    if !st.view_mode.is_3d() {
+    if !st.view_mode.is_3d() && !exporting {
         zones_layer(ctx, ed, st);
         routes_layer(ctx, ed, st);
         highlight_layer(ctx, ed, st);
@@ -860,10 +867,12 @@ pub fn draw(ui: &mut egui::Ui, ed: &mut Editor, st: &mut UiState) {
         measure_layer(ctx, ed, st.map_area);
         zone_names_layer(ctx, st);
     }
-    if !st.view_mode.is_3d() {
+    if !st.view_mode.is_3d() && !exporting {
         nodes_layer(ctx, ed, st);
     }
-    export_window(ctx, ed, st);
+    if exporting {
+        export_preview_page(ctx, st);
+    }
     dialogs(ctx, ed, st);
     startup_window(ctx, st, modal);
     new_map_window(ctx, st);
@@ -3419,24 +3428,64 @@ pub fn draw_map_overlays(ctx: &egui::Context, ed: &mut Editor, st: &mut UiState)
     zone_names_layer(ctx, st);
 }
 
-fn export_window(ctx: &egui::Context, ed: &mut Editor, st: &mut UiState) {
+/// The export settings, in the right sidebar (the picture is in the middle).
+/// The picture in the middle of the export page.
+fn export_preview_page(ctx: &egui::Context, st: &mut UiState) {
+    let area = st.map_area;
+    let ppp = ctx.pixels_per_point();
+    st.export_preview_max = ((area.width().max(area.height()) * ppp) as u32).clamp(256, 1800);
+    egui::Area::new(egui::Id::unique("export_page"))
+        .order(egui::Order::Background)
+        .fixed_pos(area.min)
+        .constrain(false)
+        .show(ctx, |ui| {
+            ui.set_clip_rect(area);
+            let (rect, _) = ui.allocate_exact_size(area.size(), Sense::hover());
+            ui.painter().rect_filled(rect, 0.0, Color32::from_gray(24));
+            let inner = rect.shrink(20.0);
+            st.layout.export_preview = Some(inner);
+            match (&st.export_preview, &st.export_preview_error) {
+                (Some(p), _) => {
+                    let fit = (inner.width() / p.size.0 as f32).min(inner.height() / p.size.1 as f32);
+                    let shown = egui::Rect::from_center_size(inner.center(), vec2(p.size.0 as f32 * fit, p.size.1 as f32 * fit));
+                    ui.painter().rect_filled(shown, 0.0, Color32::from_gray(40));
+                    ui.painter().image(
+                        p.tex.id(),
+                        shown,
+                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                }
+                (None, Some(e)) => {
+                    ui.painter().text(inner.center(), Align2::CENTER_CENTER, format!("No preview: {e}"), egui::FontId::proportional(16.0), Color32::GRAY);
+                }
+                (None, None) => {
+                    ui.painter().text(inner.center(), Align2::CENTER_CENTER, "Preparing preview...", egui::FontId::proportional(16.0), Color32::GRAY);
+                }
+            }
+        });
+}
+
+fn export_panel(root: &mut egui::Ui, ed: &mut Editor, st: &mut UiState) {
     use crate::export::{ExportArea, MAX_PX_PER_CELL, MIN_PX_PER_CELL, plan};
     st.layout.export_button = None;
     let Some(mut o) = st.export_dialog else { return };
+    let ctx = root.ctx().clone();
     let (mut go, mut close) = (false, ctx.input(|i| i.key_pressed(egui::Key::Escape)));
     let bounded = ed.spec().is_bounded();
-    egui::Window::new("Export image")
-        .constrain_to(st.map_area)
-        .order(egui::Order::Foreground)
-        .collapsible(false)
+    egui::Panel::right("export_side")
         .resizable(false)
-        .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
-        .show(ctx, |ui| {
-            ui.set_width(340.0);
+        .exact_size(320.0)
+        .show(root, |ui| {
+            ui.add_space(8.0);
+            ui.label(RichText::new("Export image").strong().size(18.0));
+            ui.separator();
+            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             // A small copy of the picture, redone when anything it shows changes
             // (not while a slider is being dragged).
             let key = format!(
-                "{o:?}|{:?}|{:?}|{}|{}|{:?}",
+                "{o:?}|{}|{:?}|{:?}|{}|{}|{:?}",
+                st.export_preview_max,
                 ed.camera,
                 ed.viewport,
                 ed.world.revision(),
@@ -3446,28 +3495,6 @@ fn export_window(ctx: &egui::Context, ed: &mut Editor, st: &mut UiState) {
             let dragging = ui.input(|i| i.pointer.any_down());
             if !dragging && st.export_preview_done.as_ref() != Some(&key) {
                 st.export_preview_wanted = Some(key);
-            }
-            let (rect, _) = ui.allocate_exact_size(vec2(340.0, 170.0), Sense::hover());
-            st.layout.export_preview = Some(rect);
-            ui.painter().rect_filled(rect, 4.0, Color32::from_gray(28));
-            match (&st.export_preview, &st.export_preview_error) {
-                (Some(p), _) => {
-                    let fit = (rect.width() / p.size.0 as f32).min(rect.height() / p.size.1 as f32);
-                    let shown = egui::Rect::from_center_size(rect.center(), vec2(p.size.0 as f32 * fit, p.size.1 as f32 * fit));
-                    ui.painter().image(
-                        p.tex.id(),
-                        shown,
-                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                        Color32::WHITE,
-                    );
-                }
-                (None, Some(e)) => {
-                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, "No preview", egui::FontId::proportional(14.0), Color32::GRAY);
-                    let _ = e;
-                }
-                (None, None) => {
-                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Preparing preview...", egui::FontId::proportional(14.0), Color32::GRAY);
-                }
             }
             ui.add_space(4.0);
             ui.label("Area");
@@ -3613,6 +3640,7 @@ fn export_window(ctx: &egui::Context, ed: &mut Editor, st: &mut UiState) {
                 st.layout.export_button = Some(b.rect);
                 go = b.clicked();
                 close |= ui.button("Cancel").clicked();
+            });
             });
         });
     st.export_dialog = Some(o);

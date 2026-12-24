@@ -216,7 +216,7 @@ the list to place it, **X** deletes it.
 - **Area**: the whole map, the current selection's bounding box, or what is on screen.
 - **Layer (depth)** and **pixels per cell**: cells of that layer become that many pixels wide (32 is the tiles' own size, 64 is sharper). The window shows the final size and explains when it is too large (at most 16384 px a side and 64 million pixels).
 - **One region**: exports the bounding box of a chosen region, and *Transparent outside the region* clears every pixel whose cell is not part of it (so an L-shaped region exports as an L).
-- **Preview** at the top of the dialog shows the picture (at most 480 px) and refreshes when you change an option or the map, once you let go of a slider.
+- **Preview**: the export opens as a page, like the main window: the picture fills the middle and these settings are in the right sidebar. The picture is rendered at the size of the free area and refreshes when you change an option or the map, once you let go of a slider.
 - **Icon size** (25-300 %, default 100) and **Text size** (50-400 %, default 170) scale node icons and the names of regions, routes and nodes in the exported image, independently of the pixels-per-cell setting.
 - **Presets**: *Save preset* keeps all of these choices (including the two sizes) under a name (the region is remembered by name, so it works in any map with a region called that); click one to apply it. Stored in `export_presets.txt` in the config folder.
 - **Draw on top**, each toggleable : regions (tint, outline, names), routes, nodes (icons and names), grid lines and the faded layer above.

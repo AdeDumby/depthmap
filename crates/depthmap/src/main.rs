@@ -377,7 +377,7 @@ impl App {
         if let Some(key) = gfx.gui.state.export_preview_wanted.take() {
             if let Some(opts) = gfx.gui.state.export_dialog {
                 let ghost = gfx.gui.state.ghost_opacity;
-                let result = depthmap::export::render_preview(&mut self.editor, &opts, ghost, &gfx.device, &gfx.queue, 480);
+                let result = depthmap::export::render_preview(&mut self.editor, &opts, ghost, &gfx.device, &gfx.queue, gfx.gui.state.export_preview_max);
                 gfx.gui.state.set_export_preview(&gfx.gui.ctx, key, result);
             }
         }
