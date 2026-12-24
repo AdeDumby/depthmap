@@ -329,6 +329,8 @@ pub struct UiState {
     pub zones_folded: std::collections::HashSet<u32>,
     /// Show only the regions at this nesting level (`None`: all levels).
     pub zone_level: Option<usize>,
+    /// Multiplies the size of the names drawn on the map (the image export raises it).
+    pub text_scale: f32,
     pub tags_collapsed: bool,
     pub export_presets: Vec<crate::export::Preset>,
     pub preset_name: String,
@@ -408,6 +410,7 @@ impl UiState {
             zone_labels: Vec::new(),
             zones_folded: Default::default(),
             zone_level: None,
+            text_scale: 1.0,
             tags_collapsed: false,
             export_presets: Vec::new(),
             preset_name: String::new(),
@@ -1946,8 +1949,8 @@ fn routes_layer(ctx: &egui::Context, ed: &Editor, st: &UiState) {
             line(&painter, pts.clone(), w, w, c, r.style);
             if let Some(&mid) = pts.get(pts.len() / 2) {
                 if area.contains(mid) && !r.name.is_empty() {
-                    let at = mid + vec2(0.0, -(w * 0.5 + 9.0));
-                    let font = egui::FontId::proportional(13.0);
+                    let at = mid + vec2(0.0, -(w * 0.5 + 9.0 * st.text_scale));
+                    let font = egui::FontId::proportional(13.0 * st.text_scale);
                     for d in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
                         painter.text(at + vec2(d.0, d.1), Align2::CENTER_CENTER, &r.name, font.clone(), Color32::from_black_alpha(230));
                     }
@@ -2235,7 +2238,7 @@ fn zone_names_layer(ctx: &egui::Context, st: &UiState) {
         .with_clip_rect(st.map_area);
     for (at, name, big) in &st.zone_labels {
         // A region that holds others gets a larger name.
-        let font = egui::FontId::proportional(if *big { 20.0 } else { 15.0 });
+        let font = egui::FontId::proportional(if *big { 20.0 } else { 15.0 } * st.text_scale);
         for d in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
             painter.text(*at + egui::vec2(d.0, d.1), egui::Align2::CENTER_CENTER, name, font.clone(), Color32::from_black_alpha(220));
         }
@@ -2925,7 +2928,7 @@ fn nodes_layer(ctx: &egui::Context, ed: &mut Editor, st: &mut UiState) {
             }
             if !n.name.is_empty() {
                 let at = egui::pos2(centre.x, centre.y + size * 0.5 + 2.0);
-                let font = egui::FontId::proportional(13.0);
+                let font = egui::FontId::proportional(13.0 * st.text_scale);
                 for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (-1.0, -1.0), (1.0, 1.0)] {
                     painter.text(
                         at + vec2(dx, dy),

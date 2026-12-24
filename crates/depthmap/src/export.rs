@@ -91,6 +91,9 @@ impl Plan {
 }
 
 /// Converts an inclusive cell box between depths (growing or shrinking).
+/// How much larger region, route and node names are drawn in exported images.
+pub const EXPORT_TEXT_SCALE: f32 = 1.7;
+
 fn rebase(((x0, y0), (x1, y1)): ((i64, i64), (i64, i64)), from: u8, to: u8) -> ((i64, i64), (i64, i64)) {
     if to >= from {
         let s = SUBDIV.pow((to - from) as u32);
@@ -228,6 +231,8 @@ fn render_inner(
         let mut gui = Gui::new(device, FORMAT);
         gui.state.show_zones = opts.regions;
         gui.state.show_route_lines = opts.routes;
+        // Names are bigger than on screen; icons and the pixel size are not.
+        gui.state.text_scale = EXPORT_TEXT_SCALE;
         let ppp = (opts.px_per_cell as f32 / BASE_PPC as f32).clamp(0.5, 4.0);
         gui.ctx.set_pixels_per_point(ppp);
         let input = || egui::RawInput {

@@ -217,7 +217,7 @@ the list to place it, **X** deletes it.
 - **Layer (depth)** and **pixels per cell**: cells of that layer become that many pixels wide (32 is the tiles' own size, 64 is sharper). The window shows the final size and explains when it is too large (at most 16384 px a side and 64 million pixels).
 - **One region**: exports the bounding box of a chosen region, and *Transparent outside the region* clears every pixel whose cell is not part of it (so an L-shaped region exports as an L).
 - **Presets**: *Save preset* keeps all of these choices under a name (the region is remembered by name, so it works in any map with a region called that); click one to apply it. Stored in `export_presets.txt` in the config folder.
-- **Draw on top**, each toggleable: regions (tint, outline, names), routes, nodes (icons and names), grid lines and the faded layer above.
+- **Draw on top**, each toggleable (names are drawn 1.7x larger than on screen; icons and the pixel size are unchanged): regions (tint, outline, names), routes, nodes (icons and names), grid lines and the faded layer above.
 
 ## Header bar, measuring and 3D
 
