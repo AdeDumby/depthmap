@@ -56,7 +56,16 @@ pub struct ExportOptions {
     pub region: usize,
     /// Leave everything outside that region transparent.
     pub mask_to_region: bool,
+    /// Size of node icons, in percent of the size on screen.
+    pub icon_pct: u32,
+    /// Size of region, route and node names, in percent of the size on screen.
+    pub text_pct: u32,
 }
+
+pub const MIN_ICON_PCT: u32 = 25;
+pub const MAX_ICON_PCT: u32 = 300;
+pub const MIN_TEXT_PCT: u32 = 50;
+pub const MAX_TEXT_PCT: u32 = 400;
 
 impl ExportOptions {
     pub fn new(depth: u8) -> Self {
@@ -71,6 +80,8 @@ impl ExportOptions {
             parent_layer: false,
             region: 0,
             mask_to_region: false,
+            icon_pct: 100,
+            text_pct: 170,
         }
     }
 }
@@ -91,9 +102,6 @@ impl Plan {
 }
 
 /// Converts an inclusive cell box between depths (growing or shrinking).
-/// How much larger region, route and node names are drawn in exported images.
-pub const EXPORT_TEXT_SCALE: f32 = 1.7;
-
 fn rebase(((x0, y0), (x1, y1)): ((i64, i64), (i64, i64)), from: u8, to: u8) -> ((i64, i64), (i64, i64)) {
     if to >= from {
         let s = SUBDIV.pow((to - from) as u32);
@@ -106,12 +114,16 @@ fn rebase(((x0, y0), (x1, y1)): ((i64, i64), (i64, i64)), from: u8, to: u8) -> (
 
 /// Works out the exported rectangle and image size, or says why not.
 pub fn plan(ed: &Editor, opts: &ExportOptions) -> Result<Plan, String> {
+    plan_inner(ed, opts, true)
+}
+
+fn plan_inner(ed: &Editor, opts: &ExportOptions, check_scale: bool) -> Result<Plan, String> {
     let spec = ed.world.spec();
     let d = opts.depth;
     if d > spec.max_depth {
         return Err(format!("This map only goes down to depth {}", spec.max_depth));
     }
-    if !(MIN_PX_PER_CELL..=MAX_PX_PER_CELL).contains(&opts.px_per_cell) {
+    if check_scale && !(MIN_PX_PER_CELL..=MAX_PX_PER_CELL).contains(&opts.px_per_cell) {
         return Err(format!("Pixels per cell must be {MIN_PX_PER_CELL} to {MAX_PX_PER_CELL}"));
     }
     let extent = spec.extent(d);
@@ -164,7 +176,44 @@ pub fn render(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
 ) -> Result<(u32, u32, Vec<u8>), String> {
-    let plan = plan(ed, opts)?;
+    render_scaled(ed, opts, ghost_opacity, device, queue, opts.px_per_cell)
+}
+
+/// A small copy of the export for the dialog: at most `max_side` pixels
+/// on a side, with names and icons scaled down in step so it looks like the
+/// real thing.
+pub fn render_preview(
+    ed: &mut Editor,
+    opts: &ExportOptions,
+    ghost_opacity: f32,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    max_side: u32,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    let full = plan(ed, opts)?;
+    let side = full.size_px.0.max(full.size_px.1).max(1);
+    let mut small = *opts;
+    if side > max_side {
+        small.px_per_cell = (opts.px_per_cell as f32 * max_side as f32 / side as f32).floor().max(1.0) as u32;
+    }
+    let (w, h, mut rgba) = render_scaled(ed, &small, ghost_opacity, device, queue, opts.px_per_cell)?;
+    if small.mask_to_region {
+        mask_outside_region(ed, &small, &mut rgba)?;
+    }
+    Ok((w, h, rgba))
+}
+
+/// `full_ppc`: the pixels per cell of the real export, which sets how big
+/// names and icons are drawn when `opts` is a scaled-down preview of it.
+fn render_scaled(
+    ed: &mut Editor,
+    opts: &ExportOptions,
+    ghost_opacity: f32,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    full_ppc: u32,
+) -> Result<(u32, u32, Vec<u8>), String> {
+    let plan = plan_inner(ed, opts, full_ppc == opts.px_per_cell)?;
     let (w, h) = plan.size_px;
     let max_dim = device.limits().max_texture_dimension_2d;
     if w > max_dim || h > max_dim {
@@ -186,7 +235,7 @@ pub fn render(
     ed.tool = ToolMode::Paint;
     ed.show_nodes = opts.nodes;
     ed.placing_node = false;
-    let result = render_inner(ed, opts, ghost_opacity, device, queue, (w, h));
+    let result = render_inner(ed, opts, ghost_opacity, device, queue, (w, h), full_ppc);
     (ed.camera, ed.viewport, ed.cursor_px, ed.tool, ed.show_nodes, ed.placing_node) = saved;
     result.map(|data| (w, h, data))
 }
@@ -198,6 +247,7 @@ fn render_inner(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     (w, h): (u32, u32),
+    full_ppc: u32,
 ) -> Result<Vec<u8>, String> {
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("export"),
@@ -231,9 +281,10 @@ fn render_inner(
         let mut gui = Gui::new(device, FORMAT);
         gui.state.show_zones = opts.regions;
         gui.state.show_route_lines = opts.routes;
-        // Names are bigger than on screen; icons and the pixel size are not.
-        gui.state.text_scale = EXPORT_TEXT_SCALE;
-        let ppp = (opts.px_per_cell as f32 / BASE_PPC as f32).clamp(0.5, 4.0);
+        gui.state.text_scale = opts.text_pct as f32 / 100.0;
+        gui.state.icon_scale = opts.icon_pct as f32 / 100.0;
+        // A preview is the real export shrunk, so its drawings shrink with it.
+        let ppp = (full_ppc as f32 / BASE_PPC as f32).clamp(0.5, 4.0) * opts.px_per_cell as f32 / full_ppc as f32;
         gui.ctx.set_pixels_per_point(ppp);
         let input = || egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -296,7 +347,7 @@ fn render_inner(
 
 /// Makes every pixel whose cell is not in the chosen region transparent.
 pub fn mask_outside_region(ed: &Editor, opts: &ExportOptions, rgba: &mut [u8]) -> Result<(), String> {
-    let plan = plan(ed, opts)?;
+    let plan = plan_inner(ed, opts, false)?;
     let zone = ed.world.zone_full_area(opts.region).ok_or("Pick a region to export")?;
     let (w, _) = plan.size_px;
     let ppc = opts.px_per_cell as usize;
@@ -332,6 +383,8 @@ pub struct Preset {
     pub nodes: bool,
     pub parent_layer: bool,
     pub mask_to_region: bool,
+    pub icon_pct: u32,
+    pub text_pct: u32,
 }
 
 impl Preset {
@@ -348,6 +401,8 @@ impl Preset {
             nodes: o.nodes,
             parent_layer: o.parent_layer,
             mask_to_region: o.mask_to_region,
+            icon_pct: o.icon_pct,
+            text_pct: o.text_pct,
         }
     }
 
@@ -360,6 +415,8 @@ impl Preset {
         (o.grid, o.regions, o.routes, o.nodes) = (self.grid, self.regions, self.routes, self.nodes);
         o.parent_layer = self.parent_layer;
         o.mask_to_region = self.mask_to_region;
+        o.icon_pct = self.icon_pct.clamp(MIN_ICON_PCT, MAX_ICON_PCT);
+        o.text_pct = self.text_pct.clamp(MIN_TEXT_PCT, MAX_TEXT_PCT);
         if self.area == ExportArea::Region || self.mask_to_region {
             o.region = ed
                 .world
@@ -389,7 +446,10 @@ pub fn presets_to_text(presets: &[Preset]) -> String {
             .map(|b| if b { '1' } else { '0' })
             .iter()
             .collect::<String>();
-        out.push_str(&format!("{}|{}|{}|{}|{}|{}\n", p.name, area, region, p.depth, p.px_per_cell, flags));
+        out.push_str(&format!(
+            "{}|{}|{}|{}|{}|{}|{}|{}\n",
+            p.name, area, region, p.depth, p.px_per_cell, flags, p.icon_pct, p.text_pct
+        ));
     }
     out
 }
@@ -399,7 +459,12 @@ pub fn presets_from_text(text: &str) -> Vec<Preset> {
     text.lines()
         .filter_map(|line| {
             let f: Vec<&str> = line.split('|').collect();
-            let [name, area, region, depth, px, flags] = f[..] else { return None };
+            // Older files stop after the flags.
+            let (name, area, region, depth, px, flags, sizes) = match f[..] {
+                [a, b, c, d, e, g] => (a, b, c, d, e, g, None),
+                [a, b, c, d, e, g, i, t] => (a, b, c, d, e, g, Some((i.parse::<u32>().ok()?, t.parse::<u32>().ok()?))),
+                _ => return None,
+            };
             let flags: Vec<bool> = flags.chars().map(|c| c == '1').collect();
             if name.trim().is_empty() || flags.len() != 6 {
                 return None;
@@ -416,6 +481,8 @@ pub fn presets_from_text(text: &str) -> Vec<Preset> {
                 nodes: flags[3],
                 parent_layer: flags[4],
                 mask_to_region: flags[5],
+                icon_pct: sizes.map_or(100, |s| s.0).clamp(MIN_ICON_PCT, MAX_ICON_PCT),
+                text_pct: sizes.map_or(170, |s| s.1).clamp(MIN_TEXT_PCT, MAX_TEXT_PCT),
             })
         })
         .collect()

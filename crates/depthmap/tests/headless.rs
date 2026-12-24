@@ -723,3 +723,44 @@ fn the_3d_view_draws_raised_columns_with_darker_sides() {
     let c = [img[((H / 2 * W + W / 2) * 4) as usize], img[((H / 2 * W + W / 2) * 4 + 1) as usize], img[((H / 2 * W + W / 2) * 4 + 2) as usize]];
     assert!(near(c, green, 30), "{c:?} vs {green:?}");
 }
+
+#[test]
+fn export_preview_is_small_and_icon_and_text_sizes_change_the_picture() {
+    use depthmap::editor::Editor;
+    use depthmap::export::{ExportArea, ExportOptions, render, render_preview};
+    use depthmap_core::node::{Icon, Node};
+
+    let Some(gpu) = gpu() else {
+        eprintln!("SKIPPED: no GPU adapter available");
+        return;
+    };
+    let mut ed = Editor::with_spec(MapSpec::new(12, 12, 1));
+    ed.resize(800.0, 600.0);
+    let mut n = Node::new(1, 0, 6, 6, Icon::Builtin(3));
+    n.name = "Harbour".into();
+    assert!(ed.world.put_node(n));
+    let mut o = ExportOptions::new(0);
+    o.area = ExportArea::WholeMap;
+    o.px_per_cell = 64;
+    o.regions = false;
+    o.routes = false;
+    let parchment = [230u8, 222, 204];
+    // Pixels that are neither parchment nor grid: the node's icon and name.
+    let marks = |img: &[u8]| img.chunks_exact(4).filter(|p| (0..3).any(|i| p[i].abs_diff(parchment[i]) > 12)).count();
+
+    let (w, h, small) = render_preview(&mut ed, &o, 0.4, &gpu.device, &gpu.queue, 200).unwrap();
+    assert!(w <= 200 && h <= 200 && w >= 150, "preview is {w} x {h}");
+    assert_eq!(small.len(), (w * h * 4) as usize);
+    assert!(marks(&small) > 0, "the node shows in the preview");
+
+    let mut draw = |icon: u32, text: u32| {
+        let mut o = o;
+        (o.icon_pct, o.text_pct) = (icon, text);
+        let (_, _, img) = render(&mut ed, &o, 0.4, &gpu.device, &gpu.queue).unwrap();
+        marks(&img)
+    };
+    let base = draw(100, 100);
+    assert!(draw(200, 100) > base, "bigger icon covers more");
+    assert!(draw(100, 300) > base, "bigger text covers more");
+    assert!(draw(50, 100) < base, "smaller icon covers less");
+}

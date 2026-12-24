@@ -1845,3 +1845,32 @@ fn level_filter_limits_which_region_levels_are_drawn() {
     h.frame(vec![]);
     assert_eq!(h.st.zone_level, None, "a level that no longer exists falls back to all");
 }
+
+#[test]
+fn export_dialog_asks_for_a_preview_and_has_icon_and_text_sliders() {
+    let mut h = Harness::new();
+    h.st.open_export(&h.ed);
+    h.frame(vec![]);
+    h.frame(vec![]);
+    assert!(h.st.layout.export_preview.is_some());
+    assert!(h.st.layout.export_icon_slider.is_some() && h.st.layout.export_text_slider.is_some());
+    let o = h.st.export_dialog.unwrap();
+    assert_eq!((o.icon_pct, o.text_pct), (100, 170));
+    let first = h.st.export_preview_wanted.take().expect("the dialog wants a preview");
+
+    // Once delivered (here: an error, as there is no GPU in this test) it is not asked for again...
+    h.st.set_export_preview(&h.ctx, first, Err("no gpu".into()));
+    h.frame(vec![]);
+    assert!(h.st.export_preview_wanted.is_none());
+    // ...but any change to the options asks again.
+    let mut o = h.st.export_dialog.unwrap();
+    o.text_pct = 250;
+    h.st.export_dialog = Some(o);
+    h.frame(vec![]);
+    assert!(h.st.export_preview_wanted.is_some());
+
+    // Dragging the text slider changes the option.
+    let s = h.st.layout.export_text_slider.unwrap();
+    h.drag(s.left_center() + egui::vec2(10.0, 0.0), s.right_center() - egui::vec2(10.0, 0.0));
+    assert!(h.st.export_dialog.unwrap().text_pct > 250);
+}

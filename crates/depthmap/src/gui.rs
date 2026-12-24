@@ -169,6 +169,9 @@ pub struct UiLayout {
     pub select_kinds: Vec<egui::Rect>,
     pub export_areas: Vec<egui::Rect>,
     pub export_mask: Option<egui::Rect>,
+    pub export_preview: Option<egui::Rect>,
+    pub export_icon_slider: Option<egui::Rect>,
+    pub export_text_slider: Option<egui::Rect>,
     pub preset_save: Option<egui::Rect>,
     pub preset_rows: Vec<egui::Rect>,
     pub preset_deletes: Vec<egui::Rect>,
@@ -248,7 +251,19 @@ impl NewMapForm {
     }
 }
 
+/// The picture shown in the export dialog.
+pub struct ExportPreview {
+    pub key: String,
+    pub size: (u32, u32),
+    pub tex: egui::TextureHandle,
+}
+
 pub struct UiState {
+    pub export_preview: Option<ExportPreview>,
+    pub export_preview_error: Option<String>,
+    /// Set by the dialog when the preview is out of date; the app renders it.
+    pub export_preview_wanted: Option<String>,
+    export_preview_done: Option<String>,
     pub layout: UiLayout,
     pub show_grid: bool,
     /// Darken every other cell so single cells are easier to see.
@@ -331,6 +346,8 @@ pub struct UiState {
     pub zone_level: Option<usize>,
     /// Multiplies the size of the names drawn on the map (the image export raises it).
     pub text_scale: f32,
+    /// Multiplies the size of node icons (the image export sets it).
+    pub icon_scale: f32,
     pub tags_collapsed: bool,
     pub export_presets: Vec<crate::export::Preset>,
     pub preset_name: String,
@@ -411,6 +428,11 @@ impl UiState {
             zones_folded: Default::default(),
             zone_level: None,
             text_scale: 1.0,
+            export_preview: None,
+            export_preview_error: None,
+            export_preview_wanted: None,
+            export_preview_done: None,
+            icon_scale: 1.0,
             tags_collapsed: false,
             export_presets: Vec::new(),
             preset_name: String::new(),
@@ -684,6 +706,23 @@ impl UiState {
     /// Names of the regions labelled on the map in the last frame.
     pub fn zone_label_names(&self) -> Vec<String> {
         self.zone_labels.iter().map(|l| l.1.clone()).collect()
+    }
+
+    /// Stores a rendered preview (or why there is none) for `key`.
+    pub fn set_export_preview(&mut self, ctx: &egui::Context, key: String, result: Result<(u32, u32, Vec<u8>), String>) {
+        self.export_preview_done = Some(key.clone());
+        match result {
+            Ok((w, h, rgba)) => {
+                let image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+                let tex = ctx.load_texture("export_preview", image, egui::TextureOptions::LINEAR);
+                self.export_preview = Some(ExportPreview { key, size: (w, h), tex });
+                self.export_preview_error = None;
+            }
+            Err(e) => {
+                self.export_preview = None;
+                self.export_preview_error = Some(e);
+            }
+        }
     }
 
     pub fn toggle_help(&mut self) {
@@ -2908,7 +2947,7 @@ fn nodes_layer(ctx: &egui::Context, ed: &mut Editor, st: &mut UiState) {
         let nodes: Vec<_> = ed.world.nodes().to_vec();
         for n in &nodes {
             let Some(s) = ed.node_screen(n) else { continue };
-            let size = s.size as f32 / ppp;
+            let size = s.size as f32 / ppp * st.icon_scale;
             let centre = egui::pos2(s.centre.0 as f32 / ppp, s.centre.1 as f32 / ppp);
             // Skip nodes whose icon and label are entirely off screen.
             let reach = egui::Rect::from_center_size(centre, vec2(size + 400.0, size + 60.0));
@@ -3394,17 +3433,56 @@ fn export_window(ctx: &egui::Context, ed: &mut Editor, st: &mut UiState) {
         .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
         .show(ctx, |ui| {
             ui.set_width(340.0);
+            // A small copy of the picture, redone when anything it shows changes
+            // (not while a slider is being dragged).
+            let key = format!(
+                "{o:?}|{:?}|{:?}|{}|{}|{:?}",
+                ed.camera,
+                ed.viewport,
+                ed.world.revision(),
+                ed.world.meta_clock(),
+                ed.selection().and_then(|s| s.bounds())
+            );
+            let dragging = ui.input(|i| i.pointer.any_down());
+            if !dragging && st.export_preview_done.as_ref() != Some(&key) {
+                st.export_preview_wanted = Some(key);
+            }
+            let (rect, _) = ui.allocate_exact_size(vec2(340.0, 170.0), Sense::hover());
+            st.layout.export_preview = Some(rect);
+            ui.painter().rect_filled(rect, 4.0, Color32::from_gray(28));
+            match (&st.export_preview, &st.export_preview_error) {
+                (Some(p), _) => {
+                    let fit = (rect.width() / p.size.0 as f32).min(rect.height() / p.size.1 as f32);
+                    let shown = egui::Rect::from_center_size(rect.center(), vec2(p.size.0 as f32 * fit, p.size.1 as f32 * fit));
+                    ui.painter().image(
+                        p.tex.id(),
+                        shown,
+                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                }
+                (None, Some(e)) => {
+                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, "No preview", egui::FontId::proportional(14.0), Color32::GRAY);
+                    let _ = e;
+                }
+                (None, None) => {
+                    ui.painter().text(rect.center(), Align2::CENTER_CENTER, "Preparing preview...", egui::FontId::proportional(14.0), Color32::GRAY);
+                }
+            }
+            ui.add_space(4.0);
             ui.label("Area");
             st.layout.export_areas.clear();
-            for a in ExportArea::ALL {
-                let enabled = match a {
-                    ExportArea::WholeMap => bounded,
-                    ExportArea::Region => !ed.world.zones().is_empty(),
-                    _ => true,
-                };
-                let r = ui.add_enabled_ui(enabled, |ui| ui.radio_value(&mut o.area, a, a.name())).inner;
-                st.layout.export_areas.push(r.rect);
-            }
+            ui.horizontal_wrapped(|ui| {
+                for a in ExportArea::ALL {
+                    let enabled = match a {
+                        ExportArea::WholeMap => bounded,
+                        ExportArea::Region => !ed.world.zones().is_empty(),
+                        _ => true,
+                    };
+                    let r = ui.add_enabled_ui(enabled, |ui| ui.radio_value(&mut o.area, a, a.name())).inner;
+                    st.layout.export_areas.push(r.rect);
+                }
+            });
             let zones: Vec<String> = ed.world.zones().iter().map(|z| z.name.clone()).collect();
             if o.region >= zones.len() {
                 o.region = 0;
@@ -3446,11 +3524,26 @@ fn export_window(ctx: &egui::Context, ed: &mut Editor, st: &mut UiState) {
             });
             ui.add_space(4.0);
             ui.label("Draw on top");
-            ui.checkbox(&mut o.regions, "Regions (tint, outline, names)");
-            ui.checkbox(&mut o.routes, "Routes");
-            ui.checkbox(&mut o.nodes, "Nodes (icons and names)");
-            ui.checkbox(&mut o.grid, "Grid lines");
-            ui.checkbox(&mut o.parent_layer, "Faded layer above");
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut o.regions, "Regions");
+                ui.checkbox(&mut o.routes, "Routes");
+                ui.checkbox(&mut o.nodes, "Nodes");
+                ui.checkbox(&mut o.grid, "Grid lines");
+                ui.checkbox(&mut o.parent_layer, "Faded layer above");
+            });
+            ui.add_space(4.0);
+            st.layout.export_icon_slider = None;
+            st.layout.export_text_slider = None;
+            ui.horizontal(|ui| {
+                ui.label("Icon size");
+                let s = ui.add(egui::Slider::new(&mut o.icon_pct, crate::export::MIN_ICON_PCT..=crate::export::MAX_ICON_PCT).suffix("%"));
+                st.layout.export_icon_slider = Some(s.rect);
+            });
+            ui.horizontal(|ui| {
+                ui.label("Text size");
+                let s = ui.add(egui::Slider::new(&mut o.text_pct, crate::export::MIN_TEXT_PCT..=crate::export::MAX_TEXT_PCT).suffix("%"));
+                st.layout.export_text_slider = Some(s.rect);
+            });
             ui.add_space(4.0);
             ui.separator();
             ui.label(RichText::new("Presets").strong());

@@ -373,6 +373,15 @@ impl App {
             .map_or(Duration::MAX, |v| v.repaint_delay);
         self.repaint_at = (delay < Duration::from_secs(5)).then(|| Instant::now() + delay);
 
+        // The export dialog asks for a fresh preview when its options or the map changed.
+        if let Some(key) = gfx.gui.state.export_preview_wanted.take() {
+            if let Some(opts) = gfx.gui.state.export_dialog {
+                let ghost = gfx.gui.state.ghost_opacity;
+                let result = depthmap::export::render_preview(&mut self.editor, &opts, ghost, &gfx.device, &gfx.queue, 480);
+                gfx.gui.state.set_export_preview(&gfx.gui.ctx, key, result);
+            }
+        }
+
         let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let size = (gfx.config.width, gfx.config.height);
         let over_ui = gfx.gui.pointer_over_ui();
