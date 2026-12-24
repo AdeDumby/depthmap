@@ -124,8 +124,10 @@ pub fn plan(ed: &Editor, opts: &ExportOptions) -> Result<Plan, String> {
         }
         ExportArea::Region => {
             let zone = ed.world.zones().get(opts.region).ok_or("Pick a region to export")?;
-            let b = zone.area().bounds().ok_or("That region is empty")?;
-            rebase(b, zone.depth(), d)
+            // A region with subregions covers all of them.
+            let full = ed.world.zone_full_area(opts.region).ok_or("That region is too big to export")?;
+            let b = full.bounds().ok_or("That region is empty")?;
+            rebase(b, full.depth().max(zone.depth()), d)
         }
         ExportArea::View => {
             let (min, max) = ed.camera.at_depth(d).visible_cells(ed.viewport.0, ed.viewport.1);
@@ -290,12 +292,12 @@ fn render_inner(
 /// Makes every pixel whose cell is not in the chosen region transparent.
 pub fn mask_outside_region(ed: &Editor, opts: &ExportOptions, rgba: &mut [u8]) -> Result<(), String> {
     let plan = plan(ed, opts)?;
-    let zone = ed.world.zones().get(opts.region).ok_or("Pick a region to export")?;
+    let zone = ed.world.zone_full_area(opts.region).ok_or("Pick a region to export")?;
     let (w, _) = plan.size_px;
     let ppc = opts.px_per_cell as usize;
     for cy in 0..plan.cells.1 {
         for cx in 0..plan.cells.0 {
-            if zone.area().contains(opts.depth, plan.origin.0 + cx, plan.origin.1 + cy) {
+            if zone.contains(opts.depth, plan.origin.0 + cx, plan.origin.1 + cy) {
                 continue;
             }
             for py in 0..ppc {

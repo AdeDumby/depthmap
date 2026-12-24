@@ -1324,6 +1324,16 @@ impl Editor {
 
     /// Creates an empty region (named and coloured automatically) and makes it active.
     pub fn new_zone(&mut self) -> Option<usize> {
+        self.new_zone_in(0)
+    }
+
+    /// A new empty region inside the active one (top level when none is active).
+    pub fn new_subzone(&mut self) -> Option<usize> {
+        let parent = self.active_zone().map_or(0, |i| self.world.zones()[i].id);
+        self.new_zone_in(parent)
+    }
+
+    fn new_zone_in(&mut self, parent: u32) -> Option<usize> {
         use depthmap_core::zone::{ZONE_COLORS, Zone};
         let n = self.world.zones().len();
         let mut k = n + 1;
@@ -1334,7 +1344,8 @@ impl Editor {
             }
             k += 1;
         };
-        let zone = Zone::new(&name, ZONE_COLORS[n % ZONE_COLORS.len()], self.camera.depth);
+        let mut zone = Zone::new(&name, ZONE_COLORS[n % ZONE_COLORS.len()], self.camera.depth);
+        zone.parent = parent;
         match self.world.add_zone(zone) {
             Some(i) => {
                 self.zone_active = Some(i);

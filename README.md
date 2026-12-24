@@ -167,6 +167,16 @@ Ways to mark cells (on the active region; if there is none, a new one is created
   click empty floor inside walls to take the whole room.
 - **Selection to region**: turns the current Select-tool selection into region cells.
 
+**Subregions:** a region can hold any number of regions, which can hold more, to any depth (a
+world, its kingdoms, their provinces, their towns...). *+ Subregion* creates one inside the active
+region, and the **Inside** dropdown moves the active region into another (or back to the top level;
+a region cannot go inside itself or something inside it). The list is a tree: the arrow folds a
+region's subregions, hiding a region hides everything inside it, and deleting one lifts its
+subregions up a level. A region with subregions is outlined around everything inside it with a
+larger name, even if it has no cells of its own, and exporting it (*One region*) covers its
+subregions too. Regions are saved with stable ids (`.dmap` v13; older files open with all regions
+at the top level).
+
 *Add* / *Remove* chooses what marking does; hold Shift to flip it. Regions are stored as cells at the
 depth they were drawn on (format v8). They are not part of undo/redo.
 

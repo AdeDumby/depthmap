@@ -11,7 +11,7 @@
 //!                       | desc_len u32 + desc }*                         (version 4)
 //!         | tiles u8 | { id u8 | name_len u16 + name | flags u8 (1 = overhang)
 //!                      | art[2048] | overhang art[2048] if flagged }*   (version 6)
-//!         | zones u16 | { name_len u16 + name | rgb[3] | visible u8 | depth u8
+//!         | zones u16 | { name_len u16 + name | id u32 | parent u32 (version 13) | rgb[3] | visible u8 | depth u8
 //!                     | rows u32 | { y i64 | spans u32 | { x0 i64, x1 i64 }* }* }*   (version 7)
 //!         | folders u8 | { name_len u16 + name | rgb[3] | open u8 }*   (version 11)
 //!         | routes u16 | { name_len u16 + name | rgb[3] | width u8 | style u8 | visible u8 | depth u8
@@ -43,7 +43,7 @@ use crate::tile::{CustomTile, TILE_PIXELS, TileArt};
 use crate::{CHUNK_AREA, MAX_DEPTH, World};
 
 const MAGIC: &[u8; 4] = b"DMAP";
-const VERSION: u32 = 12;
+const VERSION: u32 = 13;
 /// Oldest version that can still be read.
 const OLDEST: u32 = 2;
 
@@ -119,6 +119,8 @@ pub fn write_world<W: Write>(world: &World, mut out: W) -> io::Result<()> {
     raw.extend((world.zones().len() as u16).to_le_bytes());
     for z in world.zones() {
         put_str16(&mut raw, &z.name);
+        raw.extend(z.id.to_le_bytes());
+        raw.extend(z.parent.to_le_bytes());
         raw.extend(z.color);
         raw.push(z.visible as u8);
         raw.push(z.depth());
@@ -352,6 +354,12 @@ pub fn read_world<R: Read>(mut input: R) -> io::Result<World> {
         }
         for _ in 0..count {
             let name = cur.string16()?;
+            let (id, parent) = if version >= 13 {
+                let id = u32::from_le_bytes(cur.take(4)?.try_into().unwrap());
+                (id, u32::from_le_bytes(cur.take(4)?.try_into().unwrap()))
+            } else {
+                (0, 0)
+            };
             let rgb: [u8; 3] = cur.take(3)?.try_into().unwrap();
             let visible = cur.take(1)?[0] != 0;
             let depth = cur.take(1)?[0];
@@ -379,7 +387,9 @@ pub fn read_world<R: Read>(mut input: R) -> io::Result<World> {
                     return Err(invalid("bad zone rows"));
                 }
             }
-            zone_list.push(Zone::from_area(&name, rgb, visible, Selection::from_rows(depth, rows)));
+            let mut zone = Zone::from_area(&name, rgb, visible, Selection::from_rows(depth, rows));
+            (zone.id, zone.parent) = (id, parent);
+            zone_list.push(zone);
         }
     }
 
@@ -549,8 +559,8 @@ pub fn read_world<R: Read>(mut input: R) -> io::Result<World> {
     for r in route_list {
         world.add_route(r).ok_or_else(|| invalid("too many routes"))?;
     }
-    for z in zone_list {
-        world.add_zone(z).ok_or_else(|| invalid("too many zones"))?;
+    if !world.set_zones(zone_list) {
+        return Err(invalid("too many zones"));
     }
     for (_, tile) in tile_list {
         // Saved ids are kept by adding in id order into the same free slots.
@@ -922,7 +932,8 @@ mod tests {
         z.add(&Selection::rect(1, (2, 3), (9, 5)));
         z.subtract(&Selection::rect(1, (4, 4), (5, 4)));
         z.visible = false;
-        w.add_zone(z.clone());
+        let i = w.add_zone(z.clone()).unwrap();
+        z.id = w.zones()[i].id;
         w.add_zone(Zone::new("Empty", [1, 2, 3], 0));
         let mut bytes = Vec::new();
         write_world(&w, &mut bytes).unwrap();
@@ -930,6 +941,34 @@ mod tests {
         assert_eq!(r.zones().len(), 2);
         assert_eq!(r.zones()[0], z);
         assert_eq!(r.zones()[1].name, "Empty");
+    }
+
+    #[test]
+    fn region_tree_round_trips_and_bad_parents_are_repaired() {
+        use crate::zone::Zone;
+        let mut w = World::new();
+        for n in ["World", "Kingdom", "Castle", "Other"] {
+            w.add_zone(Zone::new(n, [1, 2, 3], 0));
+        }
+        let ids: Vec<u32> = w.zones().iter().map(|z| z.id).collect();
+        assert_eq!(ids, vec![1, 2, 3, 4]);
+        assert!(w.set_zone_parent(1, ids[0]));
+        assert!(w.set_zone_parent(2, ids[1]));
+        let mut bytes = Vec::new();
+        write_world(&w, &mut bytes).unwrap();
+        let r = read_world(&bytes[..]).unwrap();
+        assert_eq!(r.zone_tree(), vec![(0, 0), (1, 1), (2, 2), (3, 0)]);
+        assert_eq!(r.zones()[2].parent, ids[1]);
+
+        // A file whose parents loop or point nowhere still loads, flattened.
+        let mut z = w.zones().to_vec();
+        z[0].parent = ids[2]; // World inside Castle inside Kingdom inside World
+        z[3].parent = 99;
+        let mut bad = World::new();
+        assert!(bad.set_zones(z));
+        assert!(bad.zones().iter().all(|z| bad.zone_level(bad.zone_index(z.id).unwrap()) < 4));
+        assert_eq!(bad.zone_tree().len(), 4, "every region still appears once");
+        assert_eq!(bad.zones()[3].parent, 0);
     }
 
     #[test]

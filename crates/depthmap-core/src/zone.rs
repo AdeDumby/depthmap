@@ -22,6 +22,10 @@ pub const ZONE_COLORS: [[u8; 3]; 8] = [
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Zone {
+    /// Stable id (1..), assigned by the map; 0 until the zone is added.
+    pub id: u32,
+    /// Id of the region this one is inside (0: top level).
+    pub parent: u32,
     pub name: String,
     pub color: [u8; 3],
     pub visible: bool,
@@ -31,6 +35,8 @@ pub struct Zone {
 impl Zone {
     pub fn new(name: &str, color: [u8; 3], depth: u8) -> Self {
         Self {
+            id: 0,
+            parent: 0,
             name: name.chars().take(MAX_ZONE_NAME).collect(),
             color,
             visible: true,

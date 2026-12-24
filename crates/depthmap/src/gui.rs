@@ -153,6 +153,9 @@ pub struct UiLayout {
     pub zone_new: Option<egui::Rect>,
     pub zone_from_selection: Option<egui::Rect>,
     pub zone_names: Vec<egui::Rect>,
+    pub zone_arrows: Vec<egui::Rect>,
+    pub zone_sub_new: Option<egui::Rect>,
+    pub zone_parent: Option<egui::Rect>,
     pub zone_deletes: Vec<egui::Rect>,
     pub route_names: Vec<egui::Rect>,
     pub route_deletes: Vec<egui::Rect>,
@@ -320,7 +323,9 @@ pub struct UiState {
     pub node_filter: String,
     pub tag_input: String,
     pub stamp_name: String,
-    zone_labels: Vec<(egui::Pos2, String)>,
+    zone_labels: Vec<(egui::Pos2, String, bool)>,
+    /// Regions whose subregions are folded away in the list (by id).
+    pub zones_folded: std::collections::HashSet<u32>,
     pub tags_collapsed: bool,
     pub export_presets: Vec<crate::export::Preset>,
     pub preset_name: String,
@@ -398,6 +403,7 @@ impl UiState {
             tag_input: String::new(),
             stamp_name: String::new(),
             zone_labels: Vec::new(),
+            zones_folded: Default::default(),
             tags_collapsed: false,
             export_presets: Vec::new(),
             preset_name: String::new(),
@@ -2186,15 +2192,26 @@ fn zones_layer(ctx: &egui::Context, ed: &Editor, st: &mut UiState) {
         .with_clip_rect(area);
     let active = ed.active_zone();
     for (i, z) in ed.world.zones().iter().enumerate() {
-        if !z.visible || z.is_empty() {
+        if !ed.world.zone_shown(i) {
             continue;
         }
         let c = Color32::from_rgb(z.color[0], z.color[1], z.color[2]);
         let alpha = if Some(i) == active && ed.tool == ToolMode::Zone { 120 } else { 84 };
-        if let Some(at) = draw_selection(&painter, ed, z.area(), ppp, c, alpha) {
-            if area.contains(at) {
-                st.zone_labels.push((at, z.name.clone()));
+        let has_sub = !ed.world.zone_children(z.id).is_empty();
+        // A region with subregions is outlined around everything inside it
+        // (without a fill), so a kingdom shows as one shape with its provinces.
+        let at = if has_sub {
+            if !z.is_empty() {
+                draw_selection(&painter, ed, z.area(), ppp, c, alpha);
             }
+            ed.world.zone_full_area(i).and_then(|full| draw_selection(&painter, ed, &full, ppp, c, 0))
+        } else if z.is_empty() {
+            None
+        } else {
+            draw_selection(&painter, ed, z.area(), ppp, c, alpha)
+        };
+        if let Some(at) = at.filter(|p| area.contains(*p)) {
+            st.zone_labels.push((at, z.name.clone(), has_sub));
         }
     }
 }
@@ -2207,12 +2224,13 @@ fn zone_names_layer(ctx: &egui::Context, st: &UiState) {
     let painter = ctx
         .layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("zone_names")))
         .with_clip_rect(st.map_area);
-    let font = egui::FontId::proportional(15.0);
-    for (at, name) in &st.zone_labels {
+    for (at, name, big) in &st.zone_labels {
+        // A region that holds others gets a larger name.
+        let font = egui::FontId::proportional(if *big { 20.0 } else { 15.0 });
         for d in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
             painter.text(*at + egui::vec2(d.0, d.1), egui::Align2::CENTER_CENTER, name, font.clone(), Color32::from_black_alpha(220));
         }
-        painter.text(*at, egui::Align2::CENTER_CENTER, name, font.clone(), Color32::WHITE);
+        painter.text(*at, egui::Align2::CENTER_CENTER, name, font, Color32::WHITE);
     }
 }
 
@@ -2223,6 +2241,9 @@ fn regions_window(ui: &mut egui::Ui, ed: &mut Editor, st: &mut UiState) {
     sidebar_title(ui, "Back to colors", &mut open);
     st.layout.zone_kinds.clear();
     st.layout.zone_names.clear();
+    st.layout.zone_arrows.clear();
+    st.layout.zone_sub_new = None;
+    st.layout.zone_parent = None;
     st.layout.zone_deletes.clear();
     st.layout.zone_new = None;
     st.layout.zone_from_selection = None;
@@ -2244,11 +2265,19 @@ fn regions_window(ui: &mut egui::Ui, ed: &mut Editor, st: &mut UiState) {
                 ui.selectable_value(&mut ed.zone_subtract, false, "Add");
                 ui.selectable_value(&mut ed.zone_subtract, true, "Remove");
             });
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let new = ui.button("+ New region").on_hover_text("An empty region; then mark cells");
                 st.layout.zone_new = Some(new.rect);
                 if new.clicked() {
                     ed.new_zone();
+                    ed.tool = ToolMode::Zone;
+                }
+                let sub = ui
+                    .add_enabled(ed.active_zone().is_some(), egui::Button::new("+ Subregion"))
+                    .on_hover_text("A new region inside the active one");
+                st.layout.zone_sub_new = Some(sub.rect);
+                if sub.clicked() {
+                    ed.new_subzone();
                     ed.tool = ToolMode::Zone;
                 }
                 let from = ui
@@ -2269,6 +2298,30 @@ fn regions_window(ui: &mut egui::Ui, ed: &mut Editor, st: &mut UiState) {
                         ed.world.edit_zone(i, |z| z.name = n);
                     }
                 });
+                ui.horizontal(|ui| {
+                    ui.label("Inside");
+                    let cur = ed
+                        .world
+                        .zone_parent_index(i)
+                        .map_or("(top level)".to_string(), |p| ed.world.zones()[p].name.clone());
+                    let combo = egui::ComboBox::from_id_salt("zone_parent_pick").selected_text(cur).show_ui(ui, |ui| {
+                        if ui.selectable_label(ed.world.zones()[i].parent == 0, "(top level)").clicked() {
+                            ed.world.set_zone_parent(i, 0);
+                        }
+                        let below = ed.world.zone_descendants(i);
+                        for p in 0..ed.world.zones().len() {
+                            if p == i || below.contains(&p) {
+                                continue;
+                            }
+                            let (pid, pname) = (ed.world.zones()[p].id, ed.world.zones()[p].name.clone());
+                            let indent = " ".repeat(ed.world.zone_level(p) * 2);
+                            if ui.selectable_label(ed.world.zones()[i].parent == pid, format!("{indent}{pname}")).clicked() {
+                                ed.world.set_zone_parent(i, pid);
+                            }
+                        }
+                    });
+                    st.layout.zone_parent = Some(combo.response.rect);
+                });
                 let z = &ed.world.zones()[i];
                 let size = z.area().cell_count().map_or(String::new(), |n| {
                     format!("{} cells at depth {}", grouped(n as i64), z.depth())
@@ -2279,18 +2332,45 @@ fn regions_window(ui: &mut egui::Ui, ed: &mut Editor, st: &mut UiState) {
             let active = ed.active_zone();
             let mut remove = None;
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                for i in 0..ed.world.zones().len() {
-                    let (name, color, visible) = {
+                // Tree order; a region inside a folded one is skipped.
+                let mut hidden_below: Option<usize> = None;
+                for (i, level) in ed.world.zone_tree() {
+                    if let Some(l) = hidden_below {
+                        if level > l {
+                            continue;
+                        }
+                        hidden_below = None;
+                    }
+                    let (id, name, color, visible) = {
                         let z = &ed.world.zones()[i];
-                        (z.name.clone(), z.color, z.visible)
+                        (z.id, z.name.clone(), z.color, z.visible)
                     };
+                    let has_sub = !ed.world.zone_children(id).is_empty();
+                    let folded = st.zones_folded.contains(&id);
+                    if has_sub && folded {
+                        hidden_below = Some(level);
+                    }
                     ui.horizontal(|ui| {
+                        ui.add_space(level as f32 * 14.0);
+                        if has_sub {
+                            let arrow = ui.small_button(if folded { ">" } else { "v" }).on_hover_text("Show or hide the subregions");
+                            st.layout.zone_arrows.push(arrow.rect);
+                            if arrow.clicked() {
+                                if folded {
+                                    st.zones_folded.remove(&id);
+                                } else {
+                                    st.zones_folded.insert(id);
+                                }
+                            }
+                        } else {
+                            ui.add_space(18.0);
+                        }
                         let mut rgb = color;
                         if colour_button(ui, &mut rgb) {
                             ed.world.edit_zone(i, |z| z.color = rgb);
                         }
                         let mut vis = visible;
-                        if ui.checkbox(&mut vis, "").on_hover_text("Show / hide").changed() {
+                        if ui.checkbox(&mut vis, "").on_hover_text("Show / hide (with everything inside it)").changed() {
                             ed.world.edit_zone(i, |z| z.visible = vis);
                         }
                         let label = ui.selectable_label(active == Some(i), &name).on_hover_text("Make this the region being edited");
@@ -2299,7 +2379,7 @@ fn regions_window(ui: &mut egui::Ui, ed: &mut Editor, st: &mut UiState) {
                             ed.zone_active = Some(i);
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let del = ui.small_button("X").on_hover_text("Delete this region");
+                            let del = ui.small_button("X").on_hover_text("Delete this region (its subregions move up)");
                             st.layout.zone_deletes.push(del.rect);
                             if del.clicked() {
                                 remove = Some(i);
@@ -4011,6 +4091,8 @@ fn clear_region_layout(st: &mut UiState) {
     (l.zone_new, l.zone_from_selection) = (None, None);
     l.zone_kinds.clear();
     l.zone_names.clear();
+    l.zone_arrows.clear();
+    (l.zone_sub_new, l.zone_parent) = (None, None);
     l.zone_deletes.clear();
 }
 

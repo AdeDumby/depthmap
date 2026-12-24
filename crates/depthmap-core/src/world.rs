@@ -60,6 +60,7 @@ pub struct World {
     tiles: Vec<Option<CustomTile>>,
     tiles_version: u64,
     zones: Vec<Zone>,
+    zone_seq: u32,
     routes: Vec<Route>,
     route_folders: Vec<RouteFolder>,
     /// Height (0..=255) of each tile, indexed by texture id.
@@ -114,6 +115,7 @@ impl World {
             tiles: vec![None; MAX_TEXTURES as usize + 1],
             tiles_version: crate::colors::next_version(),
             zones: Vec::new(),
+            zone_seq: 1,
             routes: Vec::new(),
             route_folders: vec![RouteFolder::new("Routes", crate::route::ROUTE_COLORS[0])],
             tile_heights: crate::texture::default_heights(),
@@ -330,7 +332,7 @@ impl World {
 
     // ---- zones (named regions) -------------------------------------------------
 
-    pub const MAX_ZONES: usize = 64;
+    pub const MAX_ZONES: usize = 256;
 
     pub fn zones(&self) -> &[Zone] {
         &self.zones
@@ -341,9 +343,173 @@ impl World {
         if self.zones.len() >= Self::MAX_ZONES {
             return None;
         }
+        let mut zone = zone;
+        if zone.id == 0 || self.zones.iter().any(|z| z.id == zone.id) {
+            zone.id = self.next_zone_id();
+        } else {
+            self.zone_seq = self.zone_seq.max(zone.id + 1);
+        }
+        if zone.parent == zone.id || !self.zones.iter().any(|z| z.id == zone.parent) {
+            zone.parent = 0;
+        }
         self.zones.push(zone);
         self.touch_meta();
         Some(self.zones.len() - 1)
+    }
+
+    fn next_zone_id(&mut self) -> u32 {
+        let id = self.zone_seq.max(self.zones.iter().map(|z| z.id).max().unwrap_or(0) + 1);
+        self.zone_seq = id + 1;
+        id
+    }
+
+    /// Replaces all regions (when loading a file): ids are made unique, and a
+    /// parent that is missing or would make a loop becomes top level.
+    pub fn set_zones(&mut self, list: Vec<Zone>) -> bool {
+        if list.len() > Self::MAX_ZONES {
+            return false;
+        }
+        self.zones = list;
+        let mut seen = std::collections::HashSet::new();
+        for i in 0..self.zones.len() {
+            if self.zones[i].id == 0 || !seen.insert(self.zones[i].id) {
+                let id = self.next_zone_id();
+                self.zones[i].id = id;
+                seen.insert(id);
+            } else {
+                self.zone_seq = self.zone_seq.max(self.zones[i].id + 1);
+            }
+        }
+        for i in 0..self.zones.len() {
+            let p = self.zones[i].parent;
+            if !seen.contains(&p) || p == self.zones[i].id {
+                self.zones[i].parent = 0;
+            }
+        }
+        for i in 0..self.zones.len() {
+            let mut at = i;
+            for _ in 0..=self.zones.len() {
+                match self.zone_parent_index(at) {
+                    Some(p) => at = p,
+                    None => break,
+                }
+            }
+            if self.zone_parent_index(at).is_some() {
+                self.zones[i].parent = 0;
+            }
+        }
+        self.touch_meta();
+        true
+    }
+
+    pub fn zone_index(&self, id: u32) -> Option<usize> {
+        self.zones.iter().position(|z| z.id == id)
+    }
+
+    pub fn zone_parent_index(&self, index: usize) -> Option<usize> {
+        let p = self.zones.get(index)?.parent;
+        if p == 0 { None } else { self.zone_index(p) }
+    }
+
+    /// Indices of the regions directly inside region `id`, in list order.
+    pub fn zone_children(&self, id: u32) -> Vec<usize> {
+        (0..self.zones.len()).filter(|&i| self.zones[i].parent == id && self.zones[i].id != id).collect()
+    }
+
+    /// Every region inside `index`, at any depth.
+    pub fn zone_descendants(&self, index: usize) -> Vec<usize> {
+        let Some(z) = self.zones.get(index) else { return Vec::new() };
+        let mut out = Vec::new();
+        let mut todo = vec![z.id];
+        while let Some(id) = todo.pop() {
+            for c in self.zone_children(id) {
+                if !out.contains(&c) {
+                    out.push(c);
+                    todo.push(self.zones[c].id);
+                }
+            }
+        }
+        out.sort_unstable();
+        out
+    }
+
+    /// How many regions enclose `index` (0 for a top-level one).
+    pub fn zone_level(&self, index: usize) -> usize {
+        let (mut at, mut n) = (index, 0);
+        while let Some(p) = self.zone_parent_index(at) {
+            at = p;
+            n += 1;
+            if n > self.zones.len() {
+                break;
+            }
+        }
+        n
+    }
+
+    /// Drawn on the map: the region and every region around it are visible.
+    pub fn zone_shown(&self, index: usize) -> bool {
+        let (mut at, mut n) = (index, 0);
+        loop {
+            match self.zones.get(at) {
+                Some(z) if z.visible => {}
+                _ => return false,
+            }
+            match self.zone_parent_index(at) {
+                Some(p) if n <= self.zones.len() => {
+                    at = p;
+                    n += 1;
+                }
+                _ => return true,
+            }
+        }
+    }
+
+    /// Puts region `index` inside the region with id `parent` (0: top
+    /// level). Refused (false) for itself, one of its own subregions or an
+    /// unknown region.
+    pub fn set_zone_parent(&mut self, index: usize, parent: u32) -> bool {
+        let Some(z) = self.zones.get(index) else { return false };
+        if z.parent == parent {
+            return true;
+        }
+        if parent != 0 {
+            let Some(p) = self.zone_index(parent) else { return false };
+            if p == index || self.zone_descendants(index).contains(&p) {
+                return false;
+            }
+        }
+        self.zones[index].parent = parent;
+        self.touch_meta();
+        true
+    }
+
+    /// Regions in tree order (each region followed by its subregions) with
+    /// their nesting level.
+    pub fn zone_tree(&self) -> Vec<(usize, usize)> {
+        fn walk(w: &World, id: u32, level: usize, out: &mut Vec<(usize, usize)>) {
+            for c in w.zone_children(id) {
+                if out.iter().any(|&(i, _)| i == c) {
+                    continue;
+                }
+                out.push((c, level));
+                walk(w, w.zones[c].id, level + 1, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(self, 0, 0, &mut out);
+        out
+    }
+
+    /// The region's own cells plus those of all its subregions; `None` when
+    /// that is too big to store.
+    pub fn zone_full_area(&self, index: usize) -> Option<crate::selection::Selection> {
+        let mut area = self.zones.get(index)?.area().clone();
+        for d in self.zone_descendants(index) {
+            if !area.union(self.zones[d].area()) {
+                return None;
+            }
+        }
+        Some(area)
     }
 
     /// Edits a zone in place (marks the map as changed).
@@ -356,6 +522,13 @@ impl World {
 
     pub fn remove_zone(&mut self, index: usize) -> bool {
         if index < self.zones.len() {
+            // Its subregions move up one level.
+            let (id, parent) = (self.zones[index].id, self.zones[index].parent);
+            for z in &mut self.zones {
+                if z.parent == id {
+                    z.parent = parent;
+                }
+            }
             self.zones.remove(index);
             self.touch_meta();
             true
@@ -1131,6 +1304,42 @@ mod height_tests {
         assert_eq!(w.tile_height(1), 255);
         w.set_tile_height(1, -5000);
         assert_eq!(w.tile_height(1), -255);
+    }
+
+    #[test]
+    fn regions_nest_and_deleting_one_lifts_its_subregions() {
+        use crate::selection::Selection;
+        let mut w = World::new();
+        let add = |w: &mut World, n: &str| w.add_zone(Zone::new(n, [9, 9, 9], 0)).unwrap();
+        let (a, b, c, d) = (add(&mut w, "A"), add(&mut w, "B"), add(&mut w, "C"), add(&mut w, "D"));
+        let id = |w: &World, i: usize| w.zones()[i].id;
+        assert!(w.set_zone_parent(b, id(&w, a)));
+        assert!(w.set_zone_parent(c, id(&w, b)));
+        assert!(w.set_zone_parent(d, id(&w, a)));
+        assert_eq!(w.zone_tree(), vec![(a, 0), (b, 1), (c, 2), (d, 1)]);
+        assert_eq!(w.zone_descendants(a), vec![b, c, d]);
+        assert_eq!(w.zone_level(c), 2);
+        // No loops, no self, no unknown parent.
+        assert!(!w.set_zone_parent(a, id(&w, c)));
+        assert!(!w.set_zone_parent(a, id(&w, a)));
+        assert!(!w.set_zone_parent(a, 999));
+        // A hidden region hides everything inside it.
+        w.edit_zone(b, |z| z.visible = false);
+        assert!(w.zone_shown(a) && !w.zone_shown(b) && !w.zone_shown(c) && w.zone_shown(d));
+        // The mega region covers its subregions' cells too.
+        w.edit_zone(a, |z| { z.add(&Selection::rect(0, (0, 0), (1, 1))); });
+        w.edit_zone(c, |z| { z.add(&Selection::rect(0, (5, 5), (6, 6))); });
+        let full = w.zone_full_area(a).unwrap();
+        assert!(full.contains(0, 0, 0) && full.contains(0, 6, 6) && !full.contains(0, 3, 3));
+        assert!(!w.zones()[a].contains(0, 6, 6));
+        // Deleting B lifts C up to A.
+        assert!(w.remove_zone(b));
+        let c = w.zones().iter().position(|z| z.name == "C").unwrap();
+        assert_eq!(w.zones()[c].parent, id(&w, 0));
+        assert_eq!(w.zone_level(c), 1);
+        // Ids are never reused.
+        let e = add(&mut w, "E");
+        assert_eq!(w.zones()[e].id, 5);
     }
 
     #[test]

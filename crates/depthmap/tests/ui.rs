@@ -1773,3 +1773,44 @@ fn tag_list_collapses_and_suggestions_follow_the_nodes_folder() {
     h.frame(vec![]);
     assert_eq!(h.st.layout.tag_list.len(), 1);
 }
+
+#[test]
+fn regions_nest_in_the_list_fold_and_move_between_parents() {
+    let mut h = Harness::new();
+    h.ed.tool = ToolMode::Zone;
+    h.frame(vec![]);
+    h.frame(vec![]);
+    h.click(h.st.layout.zone_new.unwrap().center()); // Region 1 (active)
+    h.frame(vec![]);
+    h.click(h.st.layout.zone_sub_new.unwrap().center()); // inside Region 1, now active
+    h.frame(vec![]);
+    h.click(h.st.layout.zone_sub_new.unwrap().center()); // inside the subregion
+    h.frame(vec![]);
+    h.frame(vec![]);
+    assert_eq!(h.ed.world.zones().len(), 3);
+    assert_eq!(h.ed.world.zone_tree(), vec![(0, 0), (1, 1), (2, 2)]);
+    // Indented rows, one fold arrow per region that holds others.
+    let names = h.st.layout.zone_names.clone();
+    assert!(names[0].min.x < names[1].min.x && names[1].min.x < names[2].min.x);
+    assert_eq!(h.st.layout.zone_arrows.len(), 2);
+
+    // Folding the top region hides everything inside it.
+    h.click(h.st.layout.zone_arrows[0].center());
+    h.frame(vec![]);
+    assert_eq!(h.st.layout.zone_names.len(), 1);
+    h.click(h.st.layout.zone_arrows[0].center());
+    h.frame(vec![]);
+    assert_eq!(h.st.layout.zone_names.len(), 3);
+
+    // The active (innermost) region can be moved back to the top level.
+    assert_eq!(h.ed.active_zone(), Some(2));
+    h.click(h.st.layout.zone_parent.unwrap().center());
+    h.frame(vec![]);
+    h.ed.world.set_zone_parent(2, 0);
+    assert_eq!(h.ed.world.zone_tree().iter().map(|t| t.1).collect::<Vec<_>>(), vec![0, 1, 0]);
+
+    // Deleting the middle one keeps the rest.
+    h.ed.remove_zone(0);
+    assert_eq!(h.ed.world.zones().len(), 2);
+    assert_eq!(h.ed.world.zone_tree().iter().map(|t| t.1).collect::<Vec<_>>(), vec![0, 0]);
+}
