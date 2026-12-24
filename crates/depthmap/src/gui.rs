@@ -156,6 +156,7 @@ pub struct UiLayout {
     pub zone_arrows: Vec<egui::Rect>,
     pub zone_sub_new: Option<egui::Rect>,
     pub zone_parent: Option<egui::Rect>,
+    pub zone_level_combo: Option<egui::Rect>,
     pub zone_deletes: Vec<egui::Rect>,
     pub route_names: Vec<egui::Rect>,
     pub route_deletes: Vec<egui::Rect>,
@@ -326,6 +327,8 @@ pub struct UiState {
     zone_labels: Vec<(egui::Pos2, String, bool)>,
     /// Regions whose subregions are folded away in the list (by id).
     pub zones_folded: std::collections::HashSet<u32>,
+    /// Show only the regions at this nesting level (`None`: all levels).
+    pub zone_level: Option<usize>,
     pub tags_collapsed: bool,
     pub export_presets: Vec<crate::export::Preset>,
     pub preset_name: String,
@@ -404,6 +407,7 @@ impl UiState {
             stamp_name: String::new(),
             zone_labels: Vec::new(),
             zones_folded: Default::default(),
+            zone_level: None,
             tags_collapsed: false,
             export_presets: Vec::new(),
             preset_name: String::new(),
@@ -672,6 +676,11 @@ impl UiState {
             let _ = std::fs::create_dir_all(dir);
         }
         let _ = std::fs::write(file, crate::export::presets_to_text(&self.export_presets));
+    }
+
+    /// Names of the regions labelled on the map in the last frame.
+    pub fn zone_label_names(&self) -> Vec<String> {
+        self.zone_labels.iter().map(|l| l.1.clone()).collect()
     }
 
     pub fn toggle_help(&mut self) {
@@ -2192,7 +2201,7 @@ fn zones_layer(ctx: &egui::Context, ed: &Editor, st: &mut UiState) {
         .with_clip_rect(area);
     let active = ed.active_zone();
     for (i, z) in ed.world.zones().iter().enumerate() {
-        if !ed.world.zone_shown(i) {
+        if !ed.world.zone_shown(i) || st.zone_level.is_some_and(|l| ed.world.zone_level(i) != l) {
             continue;
         }
         let c = Color32::from_rgb(z.color[0], z.color[1], z.color[2]);
@@ -2244,11 +2253,28 @@ fn regions_window(ui: &mut egui::Ui, ed: &mut Editor, st: &mut UiState) {
     st.layout.zone_arrows.clear();
     st.layout.zone_sub_new = None;
     st.layout.zone_parent = None;
+    st.layout.zone_level_combo = None;
     st.layout.zone_deletes.clear();
     st.layout.zone_new = None;
     st.layout.zone_from_selection = None;
     plain(ui, |ui| {
             ui.checkbox(&mut st.show_zones, "Show regions on the map");
+            // Only the regions at one nesting level (0 = top level), none of the others.
+            let levels = (0..ed.world.zones().len()).map(|i| ed.world.zone_level(i)).max().unwrap_or(0) + 1;
+            if st.zone_level.is_some_and(|l| l >= levels) {
+                st.zone_level = None;
+            }
+            ui.horizontal(|ui| {
+                ui.label("Level shown");
+                let text = st.zone_level.map_or("All".to_string(), |l| l.to_string());
+                let combo = egui::ComboBox::from_id_salt("zone_level_pick").selected_text(text).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut st.zone_level, None, "All");
+                    for l in 0..levels {
+                        ui.selectable_value(&mut st.zone_level, Some(l), l.to_string());
+                    }
+                });
+                st.layout.zone_level_combo = Some(combo.response.rect);
+            });
             ui.separator();
             ui.label(RichText::new("Mark with").strong());
             ui.horizontal_wrapped(|ui| {
@@ -4092,7 +4118,7 @@ fn clear_region_layout(st: &mut UiState) {
     l.zone_kinds.clear();
     l.zone_names.clear();
     l.zone_arrows.clear();
-    (l.zone_sub_new, l.zone_parent) = (None, None);
+    (l.zone_sub_new, l.zone_parent, l.zone_level_combo) = (None, None, None);
     l.zone_deletes.clear();
 }
 

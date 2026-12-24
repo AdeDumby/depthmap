@@ -1814,3 +1814,34 @@ fn regions_nest_in_the_list_fold_and_move_between_parents() {
     assert_eq!(h.ed.world.zones().len(), 2);
     assert_eq!(h.ed.world.zone_tree().iter().map(|t| t.1).collect::<Vec<_>>(), vec![0, 0]);
 }
+
+#[test]
+fn level_filter_limits_which_region_levels_are_drawn() {
+    let mut h = Harness::new();
+    use depthmap_core::{Selection, zone::Zone};
+    let mut add = |h: &mut Harness, name: &str, parent: u32, at: i64| {
+        let mut z = Zone::from_area(name, [200, 50, 50], true, Selection::rect(0, (at, at), (at + 1, at + 1)));
+        z.parent = parent;
+        h.ed.world.add_zone(z);
+    };
+    add(&mut h, "Top", 0, 0);
+    let top = h.ed.world.zones()[0].id;
+    add(&mut h, "Mid", top, 3);
+    let mid = h.ed.world.zones()[1].id;
+    add(&mut h, "Leaf", mid, 6);
+    h.ed.tool = ToolMode::Zone;
+    h.frame(vec![]);
+    h.frame(vec![]);
+    assert!(h.st.layout.zone_level_combo.is_some());
+    let count = |h: &Harness| h.st.zone_label_names();
+    assert_eq!(count(&h).len(), 3, "all levels by default");
+    h.st.zone_level = Some(1);
+    h.frame(vec![]);
+    assert_eq!(count(&h), vec!["Mid".to_string()], "only that level");
+    h.st.zone_level = Some(2);
+    h.frame(vec![]);
+    assert_eq!(count(&h), vec!["Leaf".to_string()]);
+    h.st.zone_level = Some(9);
+    h.frame(vec![]);
+    assert_eq!(h.st.zone_level, None, "a level that no longer exists falls back to all");
+}

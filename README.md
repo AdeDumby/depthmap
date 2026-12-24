@@ -172,7 +172,7 @@ world, its kingdoms, their provinces, their towns...). *+ Subregion* creates one
 region, and the **Inside** dropdown moves the active region into another (or back to the top level;
 a region cannot go inside itself or something inside it). The list is a tree: the arrow folds a
 region's subregions, hiding a region hides everything inside it, and deleting one lifts its
-subregions up a level. A region with subregions is outlined around everything inside it with a
+subregions up a level. The **Level shown** dropdown in the Regions panel picks one nesting level (0 is the top level) to draw on the map, hiding every other level; *All* shows them all. A region with subregions is outlined around everything inside it with a
 larger name, even if it has no cells of its own, and exporting it (*One region*) covers its
 subregions too. Regions are saved with stable ids (`.dmap` v13; older files open with all regions
 at the top level).
