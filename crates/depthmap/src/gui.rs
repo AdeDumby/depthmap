@@ -2126,9 +2126,7 @@ fn routes_window(ui: &mut egui::Ui, ed: &mut Editor, st: &mut UiState) {
     let mut remove_folder = None;
     let nfolders = ed.world.route_folders().len();
     ed.route_folder = ed.route_folder.min(nfolders - 1);
-    let mut drop_route: Option<(usize, usize)> = None;
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        drag_autoscroll(ui);
         if ed.world.routes().is_empty() {
             ui.label(RichText::new("No routes yet.").weak());
         }
@@ -2146,9 +2144,6 @@ fn routes_window(ui: &mut egui::Ui, ed: &mut Editor, st: &mut UiState) {
                     )
                     .on_hover_text("Click to open / close. New routes go in the selected folder. Right click to rename");
                 st.layout.folder_heads.push(head.rect);
-                if let Some(DragItem::Route(r)) = drop_on(ui, &head) {
-                    drop_route = Some((r, fi));
-                }
                 head.context_menu(|ui| {
                     ui.label("Folder name");
                     let mut name = fname.clone();
@@ -2193,8 +2188,9 @@ fn routes_window(ui: &mut egui::Ui, ed: &mut Editor, st: &mut UiState) {
                     if ui.checkbox(&mut vis, "").on_hover_text("Show / hide").changed() {
                         ed.world.edit_route(i, |r| r.visible = vis);
                     }
-                    let label = drag_label(ui, active == Some(i), name.as_str(), DragItem::Route(i))
-                        .on_hover_text(format!("Drawn on depth {depth}; click to edit, drag onto a folder to move it"));
+                    let label = ui
+                        .selectable_label(active == Some(i), &name)
+                        .on_hover_text(format!("Drawn on depth {depth}; click to edit"));
                     st.layout.route_names.push(label.rect);
                     if label.clicked() {
                         ed.route_active = Some(i);
@@ -2210,9 +2206,6 @@ fn routes_window(ui: &mut egui::Ui, ed: &mut Editor, st: &mut UiState) {
             }
         }
     });
-    if let Some((r, f)) = drop_route {
-        ed.world.move_route(r, f);
-    }
     if let Some(i) = remove {
         ed.remove_route(i);
     }
@@ -2458,15 +2451,7 @@ fn regions_window(ui: &mut egui::Ui, ed: &mut Editor, st: &mut UiState) {
             }
             let active = ed.active_zone();
             let mut remove = None;
-            let mut drop_zone: Option<(u32, u32)> = None;
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                drag_autoscroll(ui);
-                if egui::DragAndDrop::has_payload_of_type::<DragItem>(ui.ctx()) {
-                    let top = ui.add(egui::Label::new(RichText::new("Drop here: top level").weak()).sense(Sense::hover()));
-                    if let Some(DragItem::Region(z)) = drop_on(ui, &top) {
-                        drop_zone = Some((z, 0));
-                    }
-                }
                 // Tree order; a region inside a folded one is skipped.
                 let mut hidden_below: Option<usize> = None;
                 for (i, level) in ed.world.zone_tree() {
@@ -2508,12 +2493,8 @@ fn regions_window(ui: &mut egui::Ui, ed: &mut Editor, st: &mut UiState) {
                         if ui.checkbox(&mut vis, "").on_hover_text("Show / hide (with everything inside it)").changed() {
                             ed.world.edit_zone(i, |z| z.visible = vis);
                         }
-                        let label = drag_label(ui, active == Some(i), name.as_str(), DragItem::Region(id))
-                            .on_hover_text("Make this the region being edited; drop another region on it to make that a subregion");
+                        let label = ui.selectable_label(active == Some(i), &name).on_hover_text("Make this the region being edited");
                         st.layout.zone_names.push(label.rect);
-                        if let Some(DragItem::Region(z)) = drop_on(ui, &label) {
-                            drop_zone = Some((z, id));
-                        }
                         if label.clicked() {
                             ed.zone_active = Some(i);
                         }
@@ -2527,11 +2508,6 @@ fn regions_window(ui: &mut egui::Ui, ed: &mut Editor, st: &mut UiState) {
                     });
                 }
             });
-            if let Some((z, parent)) = drop_zone {
-                if let Some(i) = ed.world.zone_index(z) {
-                    ed.world.set_zone_parent(i, parent);
-                }
-            }
             if let Some(i) = remove {
                 ed.remove_zone(i);
             }
@@ -2564,12 +2540,9 @@ fn colors_window(ui: &mut egui::Ui, ed: &mut Editor, st: &mut UiState) {
                 {
                     tool_options(ui, ed, st);
                     tiles_panel(ui, ed, st);
+                    picker_section(ui, ed, st);
                     ui.separator();
-                    egui::CollapsingHeader::new(RichText::new("Colour picker").strong())
-                        .default_open(true)
-                        .show_unindented(ui, |ui| picker_section(ui, ed, st));
-                    ui.separator();
-                    egui::CollapsingHeader::new(RichText::new("Map colors").strong()).default_open(true).show_unindented(ui, |ui| {
+                    ui.label(RichText::new("Map colors").strong());
                     // Only colours some cell is drawn with; updates as the map changes.
                     let key = (ed.world.revision(), ed.world.colors.version());
                     if st.used_colors_key != Some(key) {
@@ -2613,11 +2586,8 @@ fn colors_window(ui: &mut egui::Ui, ed: &mut Editor, st: &mut UiState) {
                             }
                         }
                     });
-                    });
                     ui.separator();
-                    egui::CollapsingHeader::new(RichText::new("Palettes").strong())
-                        .default_open(true)
-                        .show_unindented(ui, |ui| palette_section(ui, ctx, ed, st, &mut acts));
+                    palette_section(ui, ctx, ed, st, &mut acts);
                 }
             });
         });
@@ -2884,6 +2854,8 @@ fn palette_section(
     st: &mut UiState,
     acts: &mut Vec<PaletteAct>,
 ) {
+    ui.label(RichText::new("Palettes").strong())
+        .on_hover_text("A palette entry remembers a colour and the texture that was selected with it");
     let names: Vec<String> = st.palettes.list().iter().map(|p| p.name.clone()).collect();
     let cur = st.palettes.current_index();
     egui::ComboBox::from_id_salt("palette_select")
@@ -3135,9 +3107,7 @@ fn node_list_panel(ui: &mut egui::Ui, ed: &mut Editor, st: &mut UiState) {
         ed.world.node_folders().iter().map(|f| (f.id, f.name.clone(), f.expanded)).collect();
     let mut remove_folder = None;
     let mut open_node = None;
-    let mut drop_node: Option<(depthmap_core::NodeId, u32)> = None;
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        drag_autoscroll(ui);
         for (fi, (fid, fname, expanded)) in folders.iter().enumerate() {
             let rows: Vec<(depthmap_core::NodeId, String, Vec<String>, Icon)> = ed
                 .world
@@ -3158,9 +3128,6 @@ fn node_list_panel(ui: &mut egui::Ui, ed: &mut Editor, st: &mut UiState) {
                     )
                     .on_hover_text("Click to open / close. New nodes go in the selected folder. Right click to rename");
                 st.layout.node_folder_heads.push(head.rect);
-                if let Some(DragItem::Node(n)) = drop_on(ui, &head) {
-                    drop_node = Some((n, *fid));
-                }
                 head.context_menu(|ui| {
                     ui.label("Folder name");
                     let mut name = fname.clone();
@@ -3197,8 +3164,7 @@ fn node_list_panel(ui: &mut egui::Ui, ed: &mut Editor, st: &mut UiState) {
                         Color32::WHITE,
                     );
                     let label = if name.is_empty() { "(unnamed)".to_string() } else { name };
-                    let r = drag_label(ui, false, label, DragItem::Node(id))
-                        .on_hover_text("Click to open it and go there; drag it onto a folder to move it");
+                    let r = ui.selectable_label(false, label).on_hover_text("Click to open it and go there");
                     st.layout.node_rows.push(r.rect);
                     if r.clicked() {
                         open_node = Some(id);
@@ -3211,9 +3177,6 @@ fn node_list_panel(ui: &mut egui::Ui, ed: &mut Editor, st: &mut UiState) {
             }
         }
     });
-    if let Some((id, folder)) = drop_node {
-        ed.move_node_to_folder(id, folder);
-    }
     if let Some(id) = remove_folder {
         ed.world.remove_node_folder(id);
         if ed.node_folder == id {
@@ -4219,54 +4182,6 @@ fn plain(ui: &mut egui::Ui, f: impl FnOnce(&mut egui::Ui)) {
 
 /// Title row of a panel that replaces the Colors sidebar; `open` turns false
 /// when the button is pressed.
-/// What a list row being dragged stands for.
-#[derive(Clone, Copy)]
-enum DragItem {
-    Node(depthmap_core::NodeId),
-    Route(usize),
-    Region(u32),
-}
-
-/// A list row that can be clicked or picked up and dropped on a folder / region.
-fn drag_label(ui: &mut egui::Ui, selected: bool, text: impl Into<egui::WidgetText>, item: DragItem) -> egui::Response {
-    let r = ui.add(egui::Button::selectable(selected, text.into()).sense(Sense::click_and_drag()));
-    r.dnd_set_drag_payload(item);
-    r
-}
-
-/// The row dropped on `target` this frame, outlining `target` while one hovers it.
-fn drop_on(ui: &egui::Ui, target: &egui::Response) -> Option<DragItem> {
-    if target.dnd_hover_payload::<DragItem>().is_some() {
-        let c = ui.visuals().selection.stroke.color;
-        ui.painter().rect_stroke(target.rect.expand(1.0), 3.0, Stroke::new(2.0, c), egui::StrokeKind::Outside);
-    }
-    target.dnd_release_payload::<DragItem>().map(|p| *p)
-}
-
-/// While a row is being dragged, holding it near the top or bottom of the
-/// scroll area scrolls the list that way (call first thing inside the area).
-fn drag_autoscroll(ui: &egui::Ui) {
-    let ctx = ui.ctx();
-    if !egui::DragAndDrop::has_payload_of_type::<DragItem>(ctx) {
-        return;
-    }
-    let Some(p) = ctx.pointer_latest_pos() else { return };
-    const EDGE: f32 = 40.0;
-    let r = ui.clip_rect();
-    if !r.expand2(vec2(60.0, 0.0)).x_range().contains(p.x) {
-        return;
-    }
-    let dy = if p.y < r.top() + EDGE {
-        r.top() + EDGE - p.y
-    } else if p.y > r.bottom() - EDGE {
-        -(p.y - (r.bottom() - EDGE))
-    } else {
-        return;
-    };
-    ui.scroll_with_delta(vec2(0.0, dy.clamp(-60.0, 60.0) * 0.4));
-    ctx.request_repaint();
-}
-
 fn sidebar_title(ui: &mut egui::Ui, back: &str, open: &mut bool) {
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

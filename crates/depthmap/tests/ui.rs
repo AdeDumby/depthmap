@@ -1909,24 +1909,3 @@ fn crowded_names_never_overlap_and_the_export_page_picks_a_region_level() {
     assert!(h.st.layout.export_level.is_some());
     assert_eq!(h.st.export_dialog.unwrap().zone_level, None);
 }
-
-#[test]
-fn dragging_a_node_row_onto_a_folder_moves_it() {
-    let mut h = Harness::new();
-    use_tool(&mut h, ToolMode::Node);
-    h.frame(vec![]);
-    h.click(h.st.layout.node_new_folder.unwrap().center());
-    let second = h.ed.world.node_folders()[1].id;
-    h.ed.mouse_moved(500.0, 400.0);
-    let id = h.ed.place_node_at_cursor().unwrap();
-    h.ed.close_node(true);
-    for _ in 0..3 {
-        h.frame(vec![]);
-    }
-    assert_eq!(h.ed.world.node(id).unwrap().folder, second);
-    let first = h.ed.world.node_folders()[0].id;
-    let (row, head) = (h.st.layout.node_rows[0], h.st.layout.node_folder_heads[0]);
-    h.drag(row.center(), head.center());
-    h.frame(vec![]);
-    assert_eq!(h.ed.world.node(id).unwrap().folder, first, "dropped on the first folder");
-}
