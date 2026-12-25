@@ -939,6 +939,21 @@ impl Editor {
         }
     }
 
+    /// Moves a node into a folder (one undo step), e.g. by dropping its row.
+    pub fn move_node_to_folder(&mut self, id: NodeId, folder: u32) {
+        if self.open_node_id().is_some() {
+            return;
+        }
+        let Some(old) = self.world.node(id).cloned() else { return };
+        if old.folder == folder {
+            return;
+        }
+        let mut new = old.clone();
+        new.folder = folder;
+        self.world.put_node(new.clone());
+        self.history.record_node(Some(old), Some(new));
+    }
+
     /// Deletes the node whose popup is open.
     pub fn delete_open_node(&mut self) {
         let Some(session) = self.node_session.take() else { return };

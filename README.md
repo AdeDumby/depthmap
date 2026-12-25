@@ -275,3 +275,11 @@ and routes. A name that would land on another name or on a node icon is moved to
 spot (up to a few name-heights away), and if there is none it is left out instead of overlapping.
 Zoom in (or export at a larger scale) and the hidden ones appear. This applies on the map and in
 exported images.
+
+## Sidebar lists
+
+The Colour picker, Map colors, Palettes and Tiles sections of the Tools sidebar can be folded by
+clicking their titles. In the Nodes, Routes and Regions lists you can drag a row: drop a node or
+route on a folder to move it there, or drop a region on another region to make it a subregion
+(the "Drop here: top level" row that appears while dragging makes it a top-level region again).
+Holding the dragged row near the top or bottom of the list scrolls it.
