@@ -4,6 +4,7 @@
 //! uses egui-winit; the tests render it offscreen).
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use depthmap_core::camera::{MAX_ZOOM_LEVEL, MIN_ZOOM_LEVEL};
 use depthmap_core::spec::{MAX_MAP_SIZE, MIN_MAP_SIZE};
@@ -171,6 +172,7 @@ pub struct UiLayout {
     pub export_mask: Option<egui::Rect>,
     pub export_preview: Option<egui::Rect>,
     pub export_icon_slider: Option<egui::Rect>,
+    pub export_level: Option<egui::Rect>,
     pub export_text_slider: Option<egui::Rect>,
     pub preset_save: Option<egui::Rect>,
     pub preset_rows: Vec<egui::Rect>,
@@ -249,6 +251,16 @@ impl NewMapForm {
     pub fn spec(&self) -> MapSpec {
         MapSpec::new(self.width, self.height, self.depths)
     }
+}
+
+/// A region, route or node name waiting to be placed (see [`crate::labels`]).
+struct NameLabel {
+    text: String,
+    anchor: egui::Pos2,
+    align: Align2,
+    size: f32,
+    /// Lower is placed first: big regions, regions, nodes, routes.
+    priority: u8,
 }
 
 /// The picture shown in the export dialog.
@@ -341,7 +353,10 @@ pub struct UiState {
     pub node_filter: String,
     pub tag_input: String,
     pub stamp_name: String,
-    zone_labels: Vec<(egui::Pos2, String, bool)>,
+    name_labels: Vec<NameLabel>,
+    name_obstacles: Vec<egui::Rect>,
+    /// Where each name was drawn in the last frame (for tests).
+    pub placed_names: Vec<(String, egui::Rect)>,
     /// Regions whose subregions are folded away in the list (by id).
     pub zones_folded: std::collections::HashSet<u32>,
     /// Show only the regions at this nesting level (`None`: all levels).
@@ -426,7 +441,9 @@ impl UiState {
             node_filter: String::new(),
             tag_input: String::new(),
             stamp_name: String::new(),
-            zone_labels: Vec::new(),
+            name_labels: Vec::new(),
+            name_obstacles: Vec::new(),
+            placed_names: Vec::new(),
             zones_folded: Default::default(),
             zone_level: None,
             text_scale: 1.0,
@@ -708,7 +725,7 @@ impl UiState {
 
     /// Names of the regions labelled on the map in the last frame.
     pub fn zone_label_names(&self) -> Vec<String> {
-        self.zone_labels.iter().map(|l| l.1.clone()).collect()
+        self.placed_names.iter().map(|l| l.0.clone()).collect()
     }
 
     /// Stores a rendered preview (or why there is none) for `key`.
@@ -859,16 +876,16 @@ pub fn draw(ui: &mut egui::Ui, ed: &mut Editor, st: &mut UiState) {
     }
     // Dialogs that ask for something block the Enter shortcut of the welcome screen.
     let modal = st.new_map.is_some() || st.confirm.is_some();
+    st.name_labels.clear();
+    st.name_obstacles.clear();
     if !st.view_mode.is_3d() && !exporting {
         zones_layer(ctx, ed, st);
         routes_layer(ctx, ed, st);
         highlight_layer(ctx, ed, st);
         selection_layer(ctx, ed, st.map_area);
         measure_layer(ctx, ed, st.map_area);
-        zone_names_layer(ctx, st);
-    }
-    if !st.view_mode.is_3d() && !exporting {
         nodes_layer(ctx, ed, st);
+        names_layer(ctx, st);
     }
     if exporting {
         export_preview_page(ctx, st);
@@ -1957,7 +1974,7 @@ fn node_label(world: &depthmap_core::World, id: depthmap_core::node::NodeId) -> 
 
 /// Draws the routes visible at the camera's depth: smooth curves through
 /// their points, with the active route's points as handles.
-fn routes_layer(ctx: &egui::Context, ed: &Editor, st: &UiState) {
+fn routes_layer(ctx: &egui::Context, ed: &Editor, st: &mut UiState) {
     let area = st.map_area;
     let ppp = ctx.pixels_per_point();
     let to_pt = |p: (f64, f64)| egui::pos2(p.0 as f32 / ppp, p.1 as f32 / ppp);
@@ -1997,12 +2014,13 @@ fn routes_layer(ctx: &egui::Context, ed: &Editor, st: &UiState) {
             line(&painter, pts.clone(), w, w, c, r.style);
             if let Some(&mid) = pts.get(pts.len() / 2) {
                 if area.contains(mid) && !r.name.is_empty() {
-                    let at = mid + vec2(0.0, -(w * 0.5 + 9.0 * st.text_scale));
-                    let font = egui::FontId::proportional(13.0 * st.text_scale);
-                    for d in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
-                        painter.text(at + vec2(d.0, d.1), Align2::CENTER_CENTER, &r.name, font.clone(), Color32::from_black_alpha(230));
-                    }
-                    painter.text(at, Align2::CENTER_CENTER, &r.name, font, Color32::WHITE);
+                    st.name_labels.push(NameLabel {
+                        text: r.name.clone(),
+                        anchor: mid + vec2(0.0, -(w * 0.5 + 9.0 * st.text_scale)),
+                        align: Align2::CENTER_CENTER,
+                        size: 13.0 * st.text_scale,
+                        priority: 3,
+                    });
                 }
             }
             if active == Some(i) {
@@ -2242,7 +2260,6 @@ fn highlight_layer(ctx: &egui::Context, ed: &Editor, st: &mut UiState) {
 /// appears on all of them.
 fn zones_layer(ctx: &egui::Context, ed: &Editor, st: &mut UiState) {
     let area = st.map_area;
-    st.zone_labels.clear();
     if !st.show_zones || ed.world.zones().is_empty() {
         return;
     }
@@ -2271,27 +2288,53 @@ fn zones_layer(ctx: &egui::Context, ed: &Editor, st: &mut UiState) {
             draw_selection(&painter, ed, z.area(), ppp, c, alpha)
         };
         if let Some(at) = at.filter(|p| area.contains(*p)) {
-            st.zone_labels.push((at, z.name.clone(), has_sub));
+            let size = if has_sub { 20.0 } else { 15.0 } * st.text_scale;
+            st.name_labels.push(NameLabel {
+                text: z.name.clone(),
+                anchor: at,
+                align: Align2::CENTER_CENTER,
+                size,
+                priority: if has_sub { 0 } else { 1 },
+            });
         }
     }
 }
 
-/// The region names, drawn after (so over) every region fill, route and node.
-fn zone_names_layer(ctx: &egui::Context, st: &UiState) {
-    if st.zone_labels.is_empty() {
-        return;
-    }
-    let painter = ctx
-        .layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("zone_names")))
-        .with_clip_rect(st.map_area);
-    for (at, name, big) in &st.zone_labels {
-        // A region that holds others gets a larger name.
-        let font = egui::FontId::proportional(if *big { 20.0 } else { 15.0 } * st.text_scale);
-        for d in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
-            painter.text(*at + egui::vec2(d.0, d.1), egui::Align2::CENTER_CENTER, name, font.clone(), Color32::from_black_alpha(220));
+/// Every region, route and node name, placed so that none overlaps another
+/// or a node icon (a name with no free spot is left out), and drawn over
+/// everything else.
+fn names_layer(ctx: &egui::Context, st: &mut UiState) {
+    st.placed_names.clear();
+    let mut labels = std::mem::take(&mut st.name_labels);
+    labels.sort_by_key(|l| l.priority);
+    if !labels.is_empty() {
+        let painter = ctx
+            .layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("names")))
+            .with_clip_rect(st.map_area);
+        let boxes: Vec<(Arc<egui::Galley>, egui::FontId)> = labels
+            .iter()
+            .map(|l| {
+                let font = egui::FontId::proportional(l.size);
+                (painter.layout_no_wrap(l.text.clone(), font.clone(), Color32::WHITE), font)
+            })
+            .collect();
+        let requests: Vec<crate::labels::Request> = labels
+            .iter()
+            .zip(&boxes)
+            .map(|(l, (galley, _))| crate::labels::Request { anchor: l.anchor, size: galley.size(), align: l.align })
+            .collect();
+        let placed = crate::labels::place(&requests, &st.name_obstacles, st.map_area);
+        for ((l, (_, font)), rect) in labels.iter().zip(&boxes).zip(placed) {
+            let Some(rect) = rect else { continue };
+            let at = rect.center();
+            for d in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0)] {
+                painter.text(at + vec2(d.0, d.1), Align2::CENTER_CENTER, &l.text, font.clone(), Color32::from_black_alpha(230));
+            }
+            painter.text(at, Align2::CENTER_CENTER, &l.text, font.clone(), Color32::WHITE);
+            st.placed_names.push((l.text.clone(), rect));
         }
-        painter.text(*at, egui::Align2::CENTER_CENTER, name, font, Color32::WHITE);
     }
+    st.name_obstacles.clear();
 }
 
 /// The Regions window: how to mark cells, and the list of regions.
@@ -2966,6 +3009,7 @@ fn nodes_layer(ctx: &egui::Context, ed: &mut Editor, st: &mut UiState) {
             let tex = st.icon_tex(ctx, &ed.world, &n.icon);
             let rect = fit_rect(egui::Rect::from_center_size(centre, vec2(size, size)), tex.aspect);
             painter.image(tex.id(size), rect, uv, Color32::WHITE);
+            st.name_obstacles.push(rect.expand(1.0));
             if open == Some(n.id) {
                 painter.rect_stroke(
                     rect.expand(3.0),
@@ -2975,18 +3019,13 @@ fn nodes_layer(ctx: &egui::Context, ed: &mut Editor, st: &mut UiState) {
                 );
             }
             if !n.name.is_empty() {
-                let at = egui::pos2(centre.x, centre.y + size * 0.5 + 2.0);
-                let font = egui::FontId::proportional(13.0 * st.text_scale);
-                for (dx, dy) in [(-1.0, 0.0), (1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (-1.0, -1.0), (1.0, 1.0)] {
-                    painter.text(
-                        at + vec2(dx, dy),
-                        Align2::CENTER_TOP,
-                        &n.name,
-                        font.clone(),
-                        Color32::from_black_alpha(230),
-                    );
-                }
-                painter.text(at, Align2::CENTER_TOP, &n.name, font, Color32::WHITE);
+                st.name_labels.push(NameLabel {
+                    text: n.name.clone(),
+                    anchor: egui::pos2(centre.x, centre.y + size * 0.5 + 2.0),
+                    align: Align2::CENTER_TOP,
+                    size: 13.0 * st.text_scale,
+                    priority: 2,
+                });
             }
         }
     }
@@ -3422,10 +3461,12 @@ pub fn grouped(n: i64) -> String {
 /// Regions, routes and nodes as drawn over the map (also used by the image
 /// export, which draws them onto its own texture).
 pub fn draw_map_overlays(ctx: &egui::Context, ed: &mut Editor, st: &mut UiState) {
+    st.name_labels.clear();
+    st.name_obstacles.clear();
     zones_layer(ctx, ed, st);
     routes_layer(ctx, ed, st);
     nodes_layer(ctx, ed, st);
-    zone_names_layer(ctx, st);
+    names_layer(ctx, st);
 }
 
 /// The export settings, in the right sidebar (the picture is in the middle).
@@ -3558,6 +3599,25 @@ fn export_panel(root: &mut egui::Ui, ed: &mut Editor, st: &mut UiState) {
                 ui.checkbox(&mut o.grid, "Grid lines");
                 ui.checkbox(&mut o.parent_layer, "Faded layer above");
             });
+            // Which nesting level of regions to draw (like the Regions panel's "Level shown").
+            st.layout.export_level = None;
+            if o.regions {
+                let levels = (0..ed.world.zones().len()).map(|i| ed.world.zone_level(i)).max().unwrap_or(0) as u32 + 1;
+                if o.zone_level.is_some_and(|l| l >= levels) {
+                    o.zone_level = None;
+                }
+                ui.horizontal(|ui| {
+                    ui.label("Region level");
+                    let text = o.zone_level.map_or("All".to_string(), |l| l.to_string());
+                    let combo = egui::ComboBox::from_id_salt("export_zone_level").selected_text(text).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut o.zone_level, None, "All");
+                        for l in 0..levels {
+                            ui.selectable_value(&mut o.zone_level, Some(l), l.to_string());
+                        }
+                    });
+                    st.layout.export_level = Some(combo.response.rect);
+                });
+            }
             ui.add_space(4.0);
             st.layout.export_icon_slider = None;
             st.layout.export_text_slider = None;

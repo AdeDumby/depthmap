@@ -216,6 +216,7 @@ the list to place it, **X** deletes it.
 - **Area**: the whole map, the current selection's bounding box, or what is on screen.
 - **Layer (depth)** and **pixels per cell**: cells of that layer become that many pixels wide (32 is the tiles' own size, 64 is sharper). The window shows the final size and explains when it is too large (at most 16384 px a side and 64 million pixels).
 - **One region**: exports the bounding box of a chosen region, and *Transparent outside the region* clears every pixel whose cell is not part of it (so an L-shaped region exports as an L).
+- **Region level**: with *Regions* on, a dropdown picks which nesting level of regions is drawn (0 = top level; *All* draws every level), like *Level shown* in the Regions panel. Saved in presets.
 - **Preview**: the export opens as a page, like the main window: the picture fills the middle and these settings are in the right sidebar. The picture is rendered at the size of the free area and refreshes when you change an option or the map, once you let go of a slider.
 - **Icon size** (25-300 %, default 100) and **Text size** (50-400 %, default 170) scale node icons and the names of regions, routes and nodes in the exported image, independently of the pixels-per-cell setting.
 - **Presets**: *Save preset* keeps all of these choices (including the two sizes) under a name (the region is remembered by name, so it works in any map with a region called that); click one to apply it. Stored in `export_presets.txt` in the config folder.
@@ -266,3 +267,11 @@ Brush sizes 1 to 8, mirror left/right and up/down, pencil, eraser, fill, line, r
   A shape larger than the map's visible part is only drawn where it is on screen.
 * Save files from the first prototype (format v1) can't be opened.
 * No background autosave yet.
+
+## Names never overlap
+
+Region, route and node names are placed together: the bigger regions first, then regions, nodes
+and routes. A name that would land on another name or on a node icon is moved to the nearest free
+spot (up to a few name-heights away), and if there is none it is left out instead of overlapping.
+Zoom in (or export at a larger scale) and the hidden ones appear. This applies on the map and in
+exported images.

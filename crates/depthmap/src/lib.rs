@@ -2,6 +2,7 @@ pub mod autosave;
 pub mod editor;
 pub mod export;
 pub mod iso;
+pub mod labels;
 pub mod gui;
 pub mod palette;
 pub mod renderer;

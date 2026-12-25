@@ -58,6 +58,8 @@ pub struct ExportOptions {
     pub mask_to_region: bool,
     /// Size of node icons, in percent of the size on screen.
     pub icon_pct: u32,
+    /// Draw only the regions at this nesting level (`None`: all levels).
+    pub zone_level: Option<u32>,
     /// Size of region, route and node names, in percent of the size on screen.
     pub text_pct: u32,
 }
@@ -81,6 +83,7 @@ impl ExportOptions {
             region: 0,
             mask_to_region: false,
             icon_pct: 100,
+            zone_level: None,
             text_pct: 170,
         }
     }
@@ -283,6 +286,7 @@ fn render_inner(
         gui.state.show_route_lines = opts.routes;
         gui.state.text_scale = opts.text_pct as f32 / 100.0;
         gui.state.icon_scale = opts.icon_pct as f32 / 100.0;
+        gui.state.zone_level = opts.zone_level.map(|l| l as usize);
         // A preview is the real export shrunk, so its drawings shrink with it.
         let ppp = (full_ppc as f32 / BASE_PPC as f32).clamp(0.5, 4.0) * opts.px_per_cell as f32 / full_ppc as f32;
         gui.ctx.set_pixels_per_point(ppp);
@@ -385,6 +389,7 @@ pub struct Preset {
     pub mask_to_region: bool,
     pub icon_pct: u32,
     pub text_pct: u32,
+    pub zone_level: Option<u32>,
 }
 
 impl Preset {
@@ -403,6 +408,7 @@ impl Preset {
             mask_to_region: o.mask_to_region,
             icon_pct: o.icon_pct,
             text_pct: o.text_pct,
+            zone_level: o.zone_level,
         }
     }
 
@@ -417,6 +423,7 @@ impl Preset {
         o.mask_to_region = self.mask_to_region;
         o.icon_pct = self.icon_pct.clamp(MIN_ICON_PCT, MAX_ICON_PCT);
         o.text_pct = self.text_pct.clamp(MIN_TEXT_PCT, MAX_TEXT_PCT);
+        o.zone_level = self.zone_level;
         if self.area == ExportArea::Region || self.mask_to_region {
             o.region = ed
                 .world
@@ -447,8 +454,16 @@ pub fn presets_to_text(presets: &[Preset]) -> String {
             .iter()
             .collect::<String>();
         out.push_str(&format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}\n",
-            p.name, area, region, p.depth, p.px_per_cell, flags, p.icon_pct, p.text_pct
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}\n",
+            p.name,
+            area,
+            region,
+            p.depth,
+            p.px_per_cell,
+            flags,
+            p.icon_pct,
+            p.text_pct,
+            p.zone_level.map_or("-".to_string(), |l| l.to_string())
         ));
     }
     out
@@ -460,9 +475,12 @@ pub fn presets_from_text(text: &str) -> Vec<Preset> {
         .filter_map(|line| {
             let f: Vec<&str> = line.split('|').collect();
             // Older files stop after the flags.
-            let (name, area, region, depth, px, flags, sizes) = match f[..] {
-                [a, b, c, d, e, g] => (a, b, c, d, e, g, None),
-                [a, b, c, d, e, g, i, t] => (a, b, c, d, e, g, Some((i.parse::<u32>().ok()?, t.parse::<u32>().ok()?))),
+            let (name, area, region, depth, px, flags, sizes, level) = match f[..] {
+                [a, b, c, d, e, g] => (a, b, c, d, e, g, None, None),
+                [a, b, c, d, e, g, i, t] => (a, b, c, d, e, g, Some((i.parse::<u32>().ok()?, t.parse::<u32>().ok()?)), None),
+                [a, b, c, d, e, g, i, t, l] => {
+                    (a, b, c, d, e, g, Some((i.parse::<u32>().ok()?, t.parse::<u32>().ok()?)), l.parse::<u32>().ok())
+                }
                 _ => return None,
             };
             let flags: Vec<bool> = flags.chars().map(|c| c == '1').collect();
@@ -483,6 +501,7 @@ pub fn presets_from_text(text: &str) -> Vec<Preset> {
                 mask_to_region: flags[5],
                 icon_pct: sizes.map_or(100, |s| s.0).clamp(MIN_ICON_PCT, MAX_ICON_PCT),
                 text_pct: sizes.map_or(170, |s| s.1).clamp(MIN_TEXT_PCT, MAX_TEXT_PCT),
+                zone_level: level,
             })
         })
         .collect()
@@ -571,6 +590,7 @@ mod tests {
         o.px_per_cell = 64;
         o.grid = true;
         o.mask_to_region = true;
+        o.zone_level = Some(1);
         let p = Preset::from_options("  Castle | print ", &o, &e);
         assert_eq!(p.name, "Castle  print");
         let text = presets_to_text(&[p.clone()]);
@@ -582,6 +602,10 @@ mod tests {
         // ...and reported when it is missing.
         e.world.remove_zone(0);
         assert!(p.options(&e).unwrap_err().contains("Castle"));
+        // Older lines (no sizes, or no level) still load.
+        let old = presets_from_text("A|whole||0|32|111000\nB|view||0|32|111000|150|200\n");
+        assert_eq!((old[0].icon_pct, old[0].text_pct, old[0].zone_level), (100, 170, None));
+        assert_eq!((old[1].icon_pct, old[1].text_pct, old[1].zone_level), (150, 200, None));
         assert!(presets_from_text("junk\n|whole||0|32|000000\nx|nope||0|32|000000\n").is_empty());
     }
 

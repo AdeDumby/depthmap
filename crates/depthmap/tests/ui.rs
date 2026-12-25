@@ -1880,3 +1880,32 @@ fn export_dialog_asks_for_a_preview_and_has_icon_and_text_sliders() {
     h.drag(s.left_center() + egui::vec2(10.0, 0.0), s.right_center() - egui::vec2(10.0, 0.0));
     assert!(h.st.export_dialog.unwrap().text_pct > 250);
 }
+
+#[test]
+fn crowded_names_never_overlap_and_the_export_page_picks_a_region_level() {
+    use depthmap_core::{Selection, zone::Zone};
+    let mut h = Harness::new();
+    // Eight regions whose names all want almost the same spot.
+    for i in 0..8 {
+        h.ed.world.add_zone(Zone::from_area(&format!("Region number {i}"), [200, 60, 60], true, Selection::rect(0, (i, 0), (i + 1, 1))));
+    }
+    h.ed.tool = ToolMode::Zone;
+    for _ in 0..3 {
+        h.frame(vec![]);
+    }
+    let names = h.st.placed_names.clone();
+    assert!(names.len() >= 4, "{} names placed", names.len());
+    for (i, (a, ra)) in names.iter().enumerate() {
+        for (b, rb) in &names[i + 1..] {
+            assert!(!ra.intersects(*rb), "{a} overlaps {b}: {ra:?} {rb:?}");
+        }
+    }
+
+    // The export page offers the level of regions to draw.
+    h.st.open_export(&h.ed);
+    for _ in 0..3 {
+        h.frame(vec![]);
+    }
+    assert!(h.st.layout.export_level.is_some());
+    assert_eq!(h.st.export_dialog.unwrap().zone_level, None);
+}

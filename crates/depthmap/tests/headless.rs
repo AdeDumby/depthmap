@@ -764,3 +764,51 @@ fn export_preview_is_small_and_icon_and_text_sizes_change_the_picture() {
     assert!(draw(100, 300) > base, "bigger text covers more");
     assert!(draw(50, 100) < base, "smaller icon covers less");
 }
+
+#[test]
+fn export_draws_only_the_chosen_region_level() {
+    use depthmap::editor::Editor;
+    use depthmap::export::{ExportArea, ExportOptions, render};
+    use depthmap_core::{Selection, zone::Zone};
+
+    let Some(gpu) = gpu() else {
+        eprintln!("SKIPPED: no GPU adapter available");
+        return;
+    };
+    let mut ed = Editor::with_spec(MapSpec::new(12, 12, 1));
+    ed.resize(800.0, 600.0);
+    let kingdom = Zone::from_area("Kingdom", [250, 0, 0], true, Selection::rect(0, (0, 0), (5, 11)));
+    ed.world.add_zone(kingdom);
+    let mut town = Zone::from_area("Town", [0, 0, 250], true, Selection::rect(0, (6, 0), (11, 11)));
+    town.parent = ed.world.zones()[0].id;
+    ed.world.add_zone(town);
+    let mut o = ExportOptions::new(0);
+    o.area = ExportArea::WholeMap;
+    o.px_per_cell = 16;
+    o.routes = false;
+    o.nodes = false;
+    // Mean colour of the left half (kingdom cells) and the right half (town cells).
+    let half = |img: &[u8], right: bool| {
+        let (mut sum, mut n) = ([0f64; 3], 0f64);
+        for (i, p) in img.chunks_exact(4).enumerate() {
+            let x = i % 192;
+            if (x >= 96) == right && x % 96 > 24 && x % 96 < 72 && i / 192 < 48 {
+                for c in 0..3 {
+                    sum[c] += p[c] as f64;
+                }
+                n += 1.0;
+            }
+        }
+        sum.map(|v| v / n)
+    };
+    let (_, _, all) = render(&mut ed, &o, 0.4, &gpu.device, &gpu.queue).unwrap();
+    o.zone_level = Some(0);
+    let (_, _, top) = render(&mut ed, &o, 0.4, &gpu.device, &gpu.queue).unwrap();
+    o.zone_level = Some(1);
+    let (_, _, sub) = render(&mut ed, &o, 0.4, &gpu.device, &gpu.queue).unwrap();
+    let parchment = [230.0, 222.0, 204.0];
+    let tinted = |c: [f64; 3]| (0..3).any(|i| (c[i] - parchment[i]).abs() > 12.0);
+    assert!(tinted(half(&all, false)) && tinted(half(&all, true)), "all levels: both tinted");
+    assert!(tinted(half(&top, false)) && !tinted(half(&top, true)), "level 0 shows only the kingdom");
+    assert!(!tinted(half(&sub, false)) && tinted(half(&sub, true)), "level 1 shows only the town");
+}
